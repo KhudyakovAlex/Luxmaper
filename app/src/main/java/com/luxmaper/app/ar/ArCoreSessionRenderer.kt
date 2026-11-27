@@ -60,27 +60,29 @@ class ArCoreSessionRenderer(
     private var depthSupported = false
 
     private var lastEmitTimeMs = 0L
+    private var lastTrackingTimeMs = 0L
+    private var lastGoodPose: ArPose2D? = null
 
     fun attachSession(newSession: Session) {
         session = newSession
         textureAttached = false
         viewportChanged = true
+        lastTrackingTimeMs = 0L
+        lastGoodPose = null
     }
 
     fun configureSession(arSession: Session) {
-        val isDepthAvailable = arSession.isDepthModeSupported(Config.DepthMode.AUTOMATIC)
-        depthSupported = isDepthAvailable
+        depthSupported = false
 
         val config = Config(arSession).apply {
+            // Горизонтальные плоскости помогают ARCore удерживать реальный масштаб по полу
             planeFindingMode = Config.PlaneFindingMode.HORIZONTAL
-            focusMode = Config.FocusMode.AUTO
-            updateMode = Config.UpdateMode.LATEST_CAMERA_IMAGE
+            // FIXED — рекомендованный режим для ARCore VIO (автофокус сбивает трекинг при подстройке линзы)
+            focusMode = Config.FocusMode.FIXED
+            // BLOCKING синхронизирует GL-рендер с частотой камеры (30 Гц) без холостого кручения на 120 Гц
+            updateMode = Config.UpdateMode.BLOCKING
             lightEstimationMode = Config.LightEstimationMode.DISABLED
-            depthMode = if (isDepthAvailable) {
-                Config.DepthMode.AUTOMATIC
-            } else {
-                Config.DepthMode.DISABLED
-            }
+            depthMode = Config.DepthMode.DISABLED
         }
         arSession.configure(config)
     }
@@ -134,15 +136,18 @@ class ArCoreSessionRenderer(
                     val zAxis = pose.zAxis
                     val heading = CoordinateTransform.headingFromCameraZAxis(zAxis[0], zAxis[2])
                     val centerDepth = if (depthSupported) readCenterDepthMeters(frame) else null
+                    val arPose = ArPose2D(
+                        x = pose.tx(),
+                        z = pose.tz(),
+                        headingRad = heading
+                    )
+                    lastTrackingTimeMs = now
+                    lastGoodPose = arPose
 
                     onFrameUpdate(
                         ArFrameUpdate(
                             status = TrackingStatus.TRACKING,
-                            pose = ArPose2D(
-                                x = pose.tx(),
-                                z = pose.tz(),
-                                headingRad = heading
-                            ),
+                            pose = arPose,
                             hintMessage = null,
                             isDepthSupported = depthSupported,
                             centerDepthMeters = centerDepth
@@ -151,6 +156,10 @@ class ArCoreSessionRenderer(
                 }
 
                 TrackingState.PAUSED -> {
+                    // Гистерезис 1.5 сек: короткие сбои VIO не мигают шапкой и кнопкой «Старт»
+                    if (lastTrackingTimeMs > 0L && now - lastTrackingTimeMs < 1500L) {
+                        return
+                    }
                     val hint = trackingFailureHint(camera.trackingFailureReason)
                     val status = if (camera.trackingFailureReason == TrackingFailureReason.NONE) {
                         TrackingStatus.INITIALIZING
@@ -169,6 +178,9 @@ class ArCoreSessionRenderer(
                 }
 
                 TrackingState.STOPPED -> {
+                    if (lastTrackingTimeMs > 0L && now - lastTrackingTimeMs < 1500L) {
+                        return
+                    }
                     onFrameUpdate(
                         ArFrameUpdate(
                             status = TrackingStatus.PAUSED,

@@ -18,14 +18,15 @@ data class CoordinateTransform(
     val arOriginZ: Float,
     val planOriginX: Float,
     val planOriginY: Float,
-    val rotationRad: Float
+    val rotationRad: Float,
+    val scale: Float = 1f
 ) {
     private val cosR: Float = cos(rotationRad)
     private val sinR: Float = sin(rotationRad)
 
     fun arToPlan(arPose: ArPose2D): PlanPose2D {
-        val dx = arPose.x - arOriginX
-        val dz = arPose.z - arOriginZ
+        val dx = (arPose.x - arOriginX) * scale
+        val dz = (arPose.z - arOriginZ) * scale
         val planX = planOriginX + dx * cosR - dz * sinR
         val planY = planOriginY + dx * sinR + dz * cosR
         val planHeading = normalizeAngleRad(arPose.headingRad + rotationRad)
@@ -39,7 +40,8 @@ data class CoordinateTransform(
         fun fromOnePointAndHeading(
             arPose: ArPose2D,
             planPoint: Point2D,
-            planHeadingDeg: Float
+            planHeadingDeg: Float,
+            scale: Float = 1f
         ): CoordinateTransform {
             val planHeadingRad = Math.toRadians(planHeadingDeg.toDouble()).toFloat()
             val rot = normalizeAngleRad(planHeadingRad - arPose.headingRad)
@@ -48,7 +50,44 @@ data class CoordinateTransform(
                 arOriginZ = arPose.z,
                 planOriginX = planPoint.x,
                 planOriginY = planPoint.y,
-                rotationRad = rot
+                rotationRad = rot,
+                scale = scale
+            )
+        }
+
+        /**
+         * Привязка по 2 точкам с авто-калибровкой масштаба (компенсирует ошибку масштаба VIO).
+         */
+        fun fromTwoPointsWithScale(
+            arPoint1: ArPose2D,
+            arPoint2: ArPose2D,
+            planPoint1: Point2D,
+            planPoint2: Point2D
+        ): CoordinateTransform? {
+            val arDx = arPoint2.x - arPoint1.x
+            val arDz = arPoint2.z - arPoint1.z
+            val arDist = hypot(arDx, arDz)
+
+            val planDx = planPoint2.x - planPoint1.x
+            val planDy = planPoint2.y - planPoint1.y
+            val planDist = hypot(planDx, planDy)
+
+            if (arDist < 0.30f || planDist < 0.30f) {
+                return null
+            }
+
+            val arAngle = atan2(arDx, -arDz)
+            val planAngle = atan2(planDx, -planDy)
+            val rot = normalizeAngleRad(planAngle - arAngle)
+            val scale = (planDist / arDist).coerceIn(0.10f, 5.0f)
+
+            return CoordinateTransform(
+                arOriginX = arPoint1.x,
+                arOriginZ = arPoint1.z,
+                planOriginX = planPoint1.x,
+                planOriginY = planPoint1.y,
+                rotationRad = rot,
+                scale = scale
             )
         }
 

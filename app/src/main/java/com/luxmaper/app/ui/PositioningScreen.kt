@@ -63,6 +63,7 @@ fun PositioningScreen(
     isReadyToStart: Boolean,
     isDepthSupported: Boolean,
     centerDepthMeters: Float?,
+    arScaleFactor: Float,
     isStarted: Boolean,
     currentPlanPose: PlanPose2D?,
     trajectory: List<Point2D>,
@@ -72,6 +73,8 @@ fun PositioningScreen(
     hasCameraPermission: Boolean,
     onRequestPermission: () -> Unit,
     onStartFromEntrance: () -> Unit,
+    onCalibrateCorridorEnd: () -> Unit,
+    onSelectEngine: (PositioningEngine) -> Unit,
     onAddMeasurementPoint: () -> Unit,
     onAdjustCameraHeight: (Float) -> Unit,
     onToggleWallCollision: () -> Unit,
@@ -121,8 +124,7 @@ fun PositioningScreen(
                         .align(Alignment.TopEnd)
                         .padding(12.dp)
                         .size(width = previewWidth, height = previewHeight)
-                        .clip(RoundedCornerShape(12.dp))
-                        .border(2.dp, Color(0xFF0F172A), RoundedCornerShape(12.dp))
+                        .border(2.dp, Color(0xFF0F172A))
                         .clickable { expandCameraPreview = !expandCameraPreview }
                 ) {
                     AndroidView(
@@ -130,13 +132,7 @@ fun PositioningScreen(
                         modifier = Modifier.fillMaxSize()
                     )
                     Text(
-                        text = if (centerDepthMeters != null) {
-                            String.format(Locale.US, "AR • %.2f м", centerDepthMeters)
-                        } else if (isDepthSupported) {
-                            "AR • Depth"
-                        } else {
-                            "AR"
-                        },
+                        text = "AR",
                         color = Color.White,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,
@@ -229,10 +225,51 @@ fun PositioningScreen(
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "Прижмитесь спиной к входной двери, держите телефон в 60 см перед собой чуть с наклоном к полу (чтобы ширик видел пол) и жмите «Старт».",
+                        text = when (engine) {
+                            PositioningEngine.ARCORE -> "Прижмитесь спиной к входной двери, держите телефон в 60 см перед собой прямо по коридору и жмите «Старт»."
+                            PositioningEngine.SENSORS_PDR -> "Шагомер + гироскоп (работает даже в темноте). Встаньте у входной двери (60 см) лицом в коридор и жмите «Старт»."
+                            PositioningEngine.CAMERA_VIO -> "Прижмитесь спиной к входной двери, держите телефон в 60 см перед собой чуть с наклоном к полу (чтобы ширик видел пол) и жмите «Старт»."
+                        },
                         fontSize = 12.5.sp,
                         color = Color(0xFF475569)
                     )
+
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        val modes = listOf(
+                            PositioningEngine.ARCORE to "ARCore",
+                            PositioningEngine.SENSORS_PDR to "Шаги+Гиро",
+                            PositioningEngine.CAMERA_VIO to "Ширик VIO"
+                        )
+                        modes.forEach { (mode, label) ->
+                            val selected = engine == mode
+                            if (selected) {
+                                Button(
+                                    onClick = { onSelectEngine(mode) },
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0F172A)),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(34.dp)
+                                ) {
+                                    Text(label, fontSize = 11.5.sp, maxLines = 1)
+                                }
+                            } else {
+                                OutlinedButton(
+                                    onClick = { onSelectEngine(mode) },
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(34.dp)
+                                ) {
+                                    Text(label, fontSize = 11.5.sp, maxLines = 1)
+                                }
+                            }
+                        }
+                    }
 
                     if (engine == PositioningEngine.CAMERA_VIO) {
                         Spacer(modifier = Modifier.height(8.dp))
@@ -278,26 +315,59 @@ fun PositioningScreen(
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Button(
                             onClick = onAddMeasurementPoint,
                             enabled = currentPlanPose != null,
                             colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFF97316)),
+                            contentPadding = PaddingValues(horizontal = 10.dp),
                             modifier = Modifier
-                                .weight(1.4f)
+                                .weight(1.35f)
                                 .height(48.dp)
                         ) {
-                            Text("Поставить точку (${measurementPoints.size})")
+                            val nextCp = floorPlan.testCheckpoints.firstOrNull { cp ->
+                                measurementPoints.none { it.targetCheckpointId == cp.id }
+                            }
+                            val btnLabel = if (nextCp != null) {
+                                "Я в точке ${nextCp.id}"
+                            } else {
+                                "Точка (${measurementPoints.size})"
+                            }
+                            Text(btnLabel, fontSize = 13.sp, maxLines = 1)
+                        }
+
+                        if (engine == PositioningEngine.ARCORE || engine == PositioningEngine.SENSORS_PDR) {
+                            OutlinedButton(
+                                onClick = onCalibrateCorridorEnd,
+                                enabled = currentPlanPose != null,
+                                contentPadding = PaddingValues(horizontal = 8.dp),
+                                modifier = Modifier
+                                    .weight(1.1f)
+                                    .height(48.dp)
+                            ) {
+                                Text(
+                                    text = when {
+                                        engine == PositioningEngine.ARCORE && arScaleFactor != 1f ->
+                                            String.format(Locale.US, "×%.2f", arScaleFactor)
+                                        engine == PositioningEngine.SENSORS_PDR && arScaleFactor != 1f ->
+                                            String.format(Locale.US, "%.0f см", arScaleFactor * 100f)
+                                        else -> "Конец кор."
+                                    },
+                                    fontSize = 12.sp,
+                                    maxLines = 1
+                                )
+                            }
                         }
 
                         OutlinedButton(
                             onClick = onRestart,
+                            contentPadding = PaddingValues(horizontal = 8.dp),
                             modifier = Modifier
-                                .weight(1f)
+                                .weight(0.9f)
                                 .height(48.dp)
                         ) {
-                            Text("Заново")
+                            Text("Заново", fontSize = 13.sp, maxLines = 1)
                         }
                     }
                 }
@@ -399,9 +469,13 @@ private fun StatusHeader(
                     text = statusText,
                     color = Color.White,
                     fontWeight = FontWeight.SemiBold,
-                    fontSize = 14.sp
+                    fontSize = 14.sp,
+                    maxLines = 1,
+                    softWrap = false
                 )
             }
+
+            Spacer(modifier = Modifier.width(8.dp))
 
             val suffix = when {
                 engine == PositioningEngine.CAMERA_VIO -> " • т:$trackedFloorPatches"
@@ -424,17 +498,19 @@ private fun StatusHeader(
             Text(
                 text = coordsText,
                 color = Color(0xFFCBD5E1),
-                fontSize = 12.sp
+                fontSize = 12.sp,
+                maxLines = 1,
+                softWrap = false
             )
         }
 
-        if (!trackingHint.isNullOrBlank()) {
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = trackingHint,
-                color = Color(0xFFFDE68A),
-                fontSize = 12.sp
-            )
-        }
+        // Фиксированная строка подсказки (высота шапки не прыгает при появлении/исчезновении подсказки)
+        Spacer(modifier = Modifier.height(3.dp))
+        Text(
+            text = trackingHint ?: "",
+            color = Color(0xFFFDE68A),
+            fontSize = 11.sp,
+            maxLines = 1
+        )
     }
 }

@@ -18,7 +18,11 @@ import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import com.google.ar.core.ArCoreApk
 import com.google.ar.core.Session
-import com.google.ar.core.exceptions.UnavailableException
+import com.google.ar.core.exceptions.UnavailableApkTooOldException
+import com.google.ar.core.exceptions.UnavailableArcoreNotInstalledException
+import com.google.ar.core.exceptions.UnavailableDeviceNotCompatibleException
+import com.google.ar.core.exceptions.UnavailableSdkTooOldException
+import com.google.ar.core.exceptions.UnavailableUserDeclinedInstallationException
 import com.luxmaper.app.ar.ArCoreSessionRenderer
 import com.luxmaper.app.camera.UltrawideCameraController
 import com.luxmaper.app.model.ArPose2D
@@ -33,8 +37,10 @@ import com.luxmaper.app.positioning.FloorPlanCollision
 import com.luxmaper.app.positioning.PdrTracker
 import com.luxmaper.app.positioning.VisualOdometryTracker
 import com.luxmaper.app.ui.PositioningScreen
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.hypot
+import kotlin.math.max
 import kotlin.math.sin
 
 class MainActivity : ComponentActivity() {
@@ -63,7 +69,16 @@ class MainActivity : ComponentActivity() {
     private var hasCameraPermission by mutableStateOf(false)
     private var trackingStatus by mutableStateOf(TrackingStatus.INITIALIZING)
     private var trackingHint by mutableStateOf<String?>("Проверка ARCore...")
-    private var latestArPose by mutableStateOf<ArPose2D?>(null)
+    private var infoBanner by mutableStateOf<String?>(null)
+    private var latestArPose: ArPose2D? = null
+    private var startArPose: ArPose2D? = null
+    private val arTrajectory = mutableListOf<ArPose2D>()
+    private var lastValidArPose: ArPose2D? = null
+    private var lastValidArTimeMs: Long = 0L
+    private var consecutiveDivergedFrames: Int = 0
+    private var pendingReanchorPlanPose: PlanPose2D? = null
+    private var hasArPose by mutableStateOf(false)
+    private var arScaleFactor by mutableFloatStateOf(1f)
     private var isDepthSupported by mutableStateOf(false)
     private var centerDepthMeters by mutableStateOf<Float?>(null)
 
@@ -110,7 +125,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             MaterialTheme {
                 val isReadyToStart = when (engine) {
-                    PositioningEngine.ARCORE -> trackingStatus == TrackingStatus.TRACKING && latestArPose != null
+                    PositioningEngine.ARCORE -> trackingStatus == TrackingStatus.TRACKING && hasArPose
                     PositioningEngine.CAMERA_VIO -> trackingStatus == TrackingStatus.TRACKING && hasGyroHeading
                     PositioningEngine.SENSORS_PDR -> trackingStatus == TrackingStatus.TRACKING
                 }
@@ -124,10 +139,11 @@ class MainActivity : ComponentActivity() {
                     trackedFloorPatches = trackedFloorPatches,
                     cameraHeightMeters = cameraHeightMeters,
                     trackingStatus = trackingStatus,
-                    trackingHint = trackingHint,
+                    trackingHint = trackingHint ?: infoBanner,
                     isReadyToStart = isReadyToStart,
                     isDepthSupported = isDepthSupported,
                     centerDepthMeters = centerDepthMeters,
+                    arScaleFactor = arScaleFactor,
                     isStarted = isStarted,
                     currentPlanPose = currentPlanPose,
                     trajectory = trajectory,
@@ -139,15 +155,34 @@ class MainActivity : ComponentActivity() {
                         cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
                     },
                     onStartFromEntrance = { startFromEntrance() },
+                    onCalibrateCorridorEnd = { calibrateAtCorridorEnd() },
+                    onSelectEngine = { newEngine -> selectEngine(newEngine) },
                     onAddMeasurementPoint = {
                         val pose = currentPlanPose ?: return@PositioningScreen
+                        val nextId = measurementPoints.size + 1
+                        val targetCp = floorPlan.testCheckpoints.firstOrNull { it.id == nextId }
+                        val errMeters = targetCp?.let {
+                            hypot(pose.x - it.position.x, pose.y - it.position.y)
+                        }
                         measurementPoints.add(
                             MeasurementPoint(
-                                id = measurementPoints.size + 1,
+                                id = nextId,
                                 position = Point2D(pose.x, pose.y),
-                                timestampMs = System.currentTimeMillis()
+                                timestampMs = System.currentTimeMillis(),
+                                targetCheckpointId = targetCp?.id,
+                                errorMeters = errMeters,
+                                rawArPose = if (engine == PositioningEngine.ARCORE) latestArPose else null
                             )
                         )
+                        if (errMeters != null) {
+                            val allErrors = measurementPoints.mapNotNull { it.errorMeters }
+                            infoBanner = if (allErrors.size >= floorPlan.testCheckpoints.size) {
+                                val avgCm = (allErrors.average() * 100.0).toInt()
+                                "Все ${floorPlan.testCheckpoints.size} точки пройдены! Средняя ошибка: $avgCm см"
+                            } else {
+                                "Точка $nextId (${targetCp.title}): расхождение ${(errMeters * 100f).toInt()} см"
+                            }
+                        }
                     },
                     onAdjustCameraHeight = { newHeight ->
                         cameraHeightMeters = newHeight
@@ -160,6 +195,14 @@ class MainActivity : ComponentActivity() {
                         isStarted = false
                         coordinateTransform = null
                         currentPlanPose = null
+                        startArPose = null
+                        arTrajectory.clear()
+                        infoBanner = null
+                        pendingReanchorPlanPose = null
+                        lastValidArPose = null
+                        lastValidArTimeMs = 0L
+                        consecutiveDivergedFrames = 0
+                        arScaleFactor = 1f
                         totalDistanceMeters = 0f
                         trajectory.clear()
                         measurementPoints.clear()
@@ -177,10 +220,16 @@ class MainActivity : ComponentActivity() {
         when (engine) {
             PositioningEngine.ARCORE -> {
                 val arPose = latestArPose ?: return
+                startArPose = arPose
+                arTrajectory.clear()
+                arTrajectory.add(arPose)
+                infoBanner = "Пройдите к концу коридора (жми «Конец кор.») и затем по точкам 1–4"
+                arScaleFactor = 1f
                 val transform = CoordinateTransform.fromOnePointAndHeading(
                     arPose = arPose,
                     planPoint = startPt,
-                    planHeadingDeg = floorPlan.suggestedStartHeadingDeg
+                    planHeadingDeg = floorPlan.suggestedStartHeadingDeg,
+                    scale = 1f
                 )
                 coordinateTransform = transform
                 isStarted = true
@@ -210,25 +259,266 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun selectEngine(target: PositioningEngine) {
+        if (engine == target) return
+        // Сбрасываем текущий обход при смене движка
+        isStarted = false
+        coordinateTransform = null
+        currentPlanPose = null
+        startArPose = null
+        pendingReanchorPlanPose = null
+        lastValidArPose = null
+        lastValidArTimeMs = 0L
+        consecutiveDivergedFrames = 0
+        arScaleFactor = 1f
+        totalDistanceMeters = 0f
+        trajectory.clear()
+        measurementPoints.clear()
+        voTracker.reset()
+
+        // Останавливаем предыдущие источники
+        cameraController?.stop()
+        if (target != PositioningEngine.ARCORE) {
+            glSurfaceView?.onPause()
+            arSession?.pause()
+        }
+
+        when (target) {
+            PositioningEngine.ARCORE -> {
+                pdrTracker?.stop()
+                engine = PositioningEngine.ARCORE
+                trackingStatus = TrackingStatus.INITIALIZING
+                trackingHint = "Запуск ARCore..."
+                resumePositioning()
+            }
+
+            PositioningEngine.SENSORS_PDR -> {
+                engine = PositioningEngine.SENSORS_PDR
+                ensurePdrTrackerStarted()
+                trackingStatus = TrackingStatus.TRACKING
+                trackingHint = "Шагомер + гироскоп (работает даже в темноте)"
+            }
+
+            PositioningEngine.CAMERA_VIO -> {
+                switchToCameraVio("Тыльный ширик + гироскоп")
+            }
+        }
+    }
+
+    private fun ensurePdrTrackerStarted() {
+        if (pdrTracker == null) {
+            pdrTracker = PdrTracker(this) { update ->
+                latestRawHeadingRad = update.rawHeadingRad
+                hasGyroHeading = true
+                if (!isStarted) return@PdrTracker
+                val planHeading = CoordinateTransform.normalizeAngleRad(
+                    update.rawHeadingRad + headingOffsetRad
+                )
+                runOnUiThread {
+                    val curr = currentPlanPose ?: return@runOnUiThread
+                    if (engine == PositioningEngine.SENSORS_PDR && update.stepDetected) {
+                        val stepLen = update.stepLengthMeters
+                        val from = Point2D(curr.x, curr.y)
+                        val candidate = Point2D(
+                            x = from.x + sin(planHeading) * stepLen,
+                            y = from.y - cos(planHeading) * stepLen
+                        )
+                        val resolved = if (wallCollisionEnabled) {
+                            FloorPlanCollision.resolveStep(floorPlan, from, candidate)
+                        } else {
+                            candidate
+                        }
+                        currentPlanPose = PlanPose2D(resolved.x, resolved.y, planHeading)
+                        appendTrajectoryIfMoved(resolved)
+                    } else if (engine == PositioningEngine.SENSORS_PDR || engine == PositioningEngine.CAMERA_VIO) {
+                        currentPlanPose = curr.copy(headingRad = planHeading)
+                    }
+                }
+            }
+        }
+        pdrTracker?.start()
+    }
+
+    /**
+     * Калибровка масштаба и поворота по известной точке в конце коридора (центр напротив дверей К1/К2: X=5.40, Y=2.20, 4.40 м от старта).
+     */
+    private fun calibrateAtCorridorEnd() {
+        if (!isStarted) return
+        val planP1 = floorPlan.suggestedStartPoint
+        val planP2 = Point2D(5.40f, 2.20f) // конец коридора напротив дверей Комнат 1 и 2 (4.40 м от старта)
+
+        if (engine == PositioningEngine.SENSORS_PDR) {
+            val curr = currentPlanPose ?: return
+            val walkedDist = hypot(curr.x - planP1.x, curr.y - planP1.y)
+            val realDist = hypot(planP2.x - planP1.x, planP2.y - planP1.y)
+            if (walkedDist >= 0.5f) {
+                val tracker = pdrTracker
+                if (tracker != null) {
+                    val newStep = (tracker.baseStepLengthMeters * (realDist / walkedDist)).coerceIn(0.45f, 1.05f)
+                    tracker.baseStepLengthMeters = newStep
+                    arScaleFactor = newStep
+                    trackingHint = String.format(java.util.Locale.US, "Длина шага откалибрована: %.0f см", newStep * 100f)
+                }
+            }
+            currentPlanPose = curr.copy(x = planP2.x, y = planP2.y)
+            trajectory.clear()
+            trajectory.add(planP1)
+            trajectory.add(planP2)
+            totalDistanceMeters = realDist
+            return
+        }
+
+        if (engine != PositioningEngine.ARCORE) return
+        val p1 = startArPose ?: return
+        val p2 = latestArPose ?: return
+
+        // Чистое выравнивание угла по коридору (масштаб ARCore 1:1 уже точный!)
+        val result = CoordinateTransform.fromTwoPoints(
+            arPoint1 = p1,
+            arPoint2 = p2,
+            planPoint1 = planP1,
+            planPoint2 = planP2
+        ) ?: return
+
+        val (calibrated, distDiffMeters) = result
+        val oldRot = coordinateTransform?.rotationRad ?: calibrated.rotationRad
+        val deltaDeg = Math.toDegrees(
+            CoordinateTransform.normalizeAngleRad(calibrated.rotationRad - oldRot).toDouble()
+        )
+
+        coordinateTransform = calibrated
+        arScaleFactor = 1f
+
+        // Перерисовываем весь пройденный трек с выровненным углом
+        trajectory.clear()
+        var dist = 0f
+        var prevPlan: Point2D? = null
+        arTrajectory.forEach { raw ->
+            val m = calibrated.arToPlan(raw)
+            val pt = Point2D(m.x, m.y)
+            if (prevPlan == null) {
+                trajectory.add(pt)
+                prevPlan = pt
+            } else {
+                val step = hypot(pt.x - prevPlan!!.x, pt.y - prevPlan!!.y)
+                if (step >= 0.06f) {
+                    trajectory.add(pt)
+                    dist += step
+                    prevPlan = pt
+                }
+            }
+        }
+        val mapped = calibrated.arToPlan(p2)
+        currentPlanPose = mapped
+        totalDistanceMeters = dist
+
+        // Пересчитываем уже поставленные точки (например, точку 1) в выровненной системе координат
+        for (i in measurementPoints.indices) {
+            val mp = measurementPoints[i]
+            val raw = mp.rawArPose ?: continue
+            val newPos = calibrated.arToPlan(raw)
+            val newPt = Point2D(newPos.x, newPos.y)
+            val cp = mp.targetCheckpointId?.let { id -> floorPlan.testCheckpoints.firstOrNull { it.id == id } }
+            val newErr = cp?.let { hypot(newPt.x - it.position.x, newPt.y - it.position.y) }
+            measurementPoints[i] = mp.copy(position = newPt, errorMeters = newErr)
+        }
+
+        infoBanner = String.format(
+            java.util.Locale.US,
+            "Ось выровнена (%+.1f°), длина %+.0f см",
+            deltaDeg,
+            distDiffMeters * 100f
+        )
+    }
+
     private fun setupArSurfaceIfNeeded() {
         if (glSurfaceView != null) return
 
         val renderer = ArCoreSessionRenderer(this) { update ->
             runOnUiThread {
                 if (engine != PositioningEngine.ARCORE) return@runOnUiThread
-                trackingStatus = update.status
-                trackingHint = update.hintMessage
-                isDepthSupported = update.isDepthSupported
-                centerDepthMeters = update.centerDepthMeters
+                if (isDepthSupported != update.isDepthSupported) isDepthSupported = update.isDepthSupported
+                if (centerDepthMeters != update.centerDepthMeters) centerDepthMeters = update.centerDepthMeters
+
                 val arPose = update.pose
-                if (arPose != null) {
-                    latestArPose = arPose
-                    val transform = coordinateTransform
-                    if (isStarted && transform != null) {
-                        val mapped = transform.arToPlan(arPose)
-                        currentPlanPose = mapped
-                        appendTrajectoryIfMoved(Point2D(mapped.x, mapped.y))
+                if (arPose == null) {
+                    if (trackingStatus != update.status) trackingStatus = update.status
+                    if (trackingHint != update.hintMessage) trackingHint = update.hintMessage
+                    return@runOnUiThread
+                }
+
+                // Защита от «разлёта» VIO (NaN / сотни метров)
+                val now = System.currentTimeMillis()
+                val isFiniteAndBounded = arPose.x.isFinite() &&
+                    arPose.z.isFinite() &&
+                    arPose.headingRad.isFinite() &&
+                    abs(arPose.x) < 500f &&
+                    abs(arPose.z) < 500f
+
+                if (!isFiniteAndBounded) {
+                    consecutiveDivergedFrames++
+                    if (consecutiveDivergedFrames >= 3) {
+                        handleArDivergence("Сбой ARCore (разлёт координат) — перезапуск...")
                     }
+                    return@runOnUiThread
+                }
+
+                // Мягкий фильтр одиночных выбросов без перезапуска сессии ARCore
+                val prevAr = lastValidArPose
+                if (prevAr != null && lastValidArTimeMs > 0L) {
+                    val dtSec = ((now - lastValidArTimeMs).coerceIn(16L, 3000L)) / 1000f
+                    val stepMeters = hypot(arPose.x - prevAr.x, arPose.z - prevAr.z)
+                    val maxAllowedStep = max(1.0f, dtSec * 5.0f)
+                    if (stepMeters > maxAllowedStep) {
+                        // Если ARCore после паузы перепрыгнул в другую точку — перепривязываемся, не убивая сессию
+                        if (isStarted && currentPlanPose != null) {
+                            val curr = currentPlanPose!!
+                            val currHeadingDeg = Math.toDegrees(curr.headingRad.toDouble()).toFloat()
+                            coordinateTransform = CoordinateTransform.fromOnePointAndHeading(
+                                arPose = arPose,
+                                planPoint = Point2D(curr.x, curr.y),
+                                planHeadingDeg = currHeadingDeg,
+                                scale = arScaleFactor
+                            )
+                        }
+                        lastValidArPose = arPose
+                        lastValidArTimeMs = now
+                        latestArPose = arPose
+                        return@runOnUiThread
+                    }
+                }
+
+                consecutiveDivergedFrames = 0
+                lastValidArPose = arPose
+                lastValidArTimeMs = now
+                latestArPose = arPose
+                if (!hasArPose) hasArPose = true
+                if (trackingStatus != update.status) trackingStatus = update.status
+                if (trackingHint != update.hintMessage) trackingHint = update.hintMessage
+
+                // Если был авто-перезапуск ARCore во время обхода — бесшовно привязываемся к последней хорошей точке
+                val reanchor = pendingReanchorPlanPose
+                if (isStarted && reanchor != null) {
+                    val reanchorHeadingDeg = Math.toDegrees(reanchor.headingRad.toDouble()).toFloat()
+                    coordinateTransform = CoordinateTransform.fromOnePointAndHeading(
+                        arPose = arPose,
+                        planPoint = Point2D(reanchor.x, reanchor.y),
+                        planHeadingDeg = reanchorHeadingDeg,
+                        scale = arScaleFactor
+                    )
+                    pendingReanchorPlanPose = null
+                    trackingHint = null
+                }
+
+                val transform = coordinateTransform
+                if (isStarted && transform != null) {
+                    val mapped = transform.arToPlan(arPose)
+                    currentPlanPose = mapped
+                    val lastRaw = arTrajectory.lastOrNull()
+                    if (lastRaw == null || hypot(arPose.x - lastRaw.x, arPose.z - lastRaw.z) >= 0.06f) {
+                        arTrajectory.add(arPose)
+                    }
+                    appendTrajectoryIfMoved(Point2D(mapped.x, mapped.y))
                 }
             }
         }
@@ -253,21 +543,7 @@ class MainActivity : ComponentActivity() {
         glSurfaceView?.onPause()
 
         // 1. Запускаем гироскоп (Game Rotation Vector)
-        if (pdrTracker == null) {
-            pdrTracker = PdrTracker(this) { update ->
-                latestRawHeadingRad = update.rawHeadingRad
-                hasGyroHeading = true
-                if (isStarted && engine == PositioningEngine.CAMERA_VIO) {
-                    val planHeading = CoordinateTransform.normalizeAngleRad(
-                        update.rawHeadingRad + headingOffsetRad
-                    )
-                    runOnUiThread {
-                        currentPlanPose = currentPlanPose?.copy(headingRad = planHeading)
-                    }
-                }
-            }
-        }
-        pdrTracker?.start()
+        ensurePdrTrackerStarted()
 
         // 2. Запускаем тыльную широкоугольную камеру (Camera2) + оптический поток по полу
         if (cameraTextureView == null) {
@@ -336,6 +612,35 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun handleArDivergence(reason: String) {
+        consecutiveDivergedFrames = 0
+        lastValidArPose = null
+        lastValidArTimeMs = 0L
+        if (isStarted && currentPlanPose != null) {
+            pendingReanchorPlanPose = currentPlanPose
+        }
+        trackingStatus = TrackingStatus.INITIALIZING
+        trackingHint = reason
+
+        try {
+            // Сначала ставим GLSurfaceView на паузу, чтобы не было гонки с GL-потоком и чёрного экрана
+            glSurfaceView?.onPause()
+            arRenderer?.detachSession()
+            arSession?.pause()
+            arSession?.close()
+            arSession = null
+
+            val newSession = Session(this)
+            arRenderer?.configureSession(newSession)
+            arRenderer?.attachSession(newSession)
+            newSession.resume()
+            arSession = newSession
+            glSurfaceView?.onResume()
+        } catch (e: Exception) {
+            trackingHint = "Не удалось перезапустить ARCore: ${e.message}"
+        }
+    }
+
     private fun appendTrajectoryIfMoved(point: Point2D) {
         val last = trajectory.lastOrNull()
         if (last == null) {
@@ -354,18 +659,16 @@ class MainActivity : ComponentActivity() {
         resumePositioning()
     }
 
-    private fun isArCorePackageInstalled(): Boolean = try {
-        packageManager.getPackageInfo("com.google.ar.core", 0)
-        true
-    } catch (_: PackageManager.NameNotFoundException) {
-        false
-    }
-
     private fun resumePositioning() {
+        if (engine == PositioningEngine.SENSORS_PDR) {
+            ensurePdrTrackerStarted()
+            return
+        }
+
         if (!hasCameraPermission) return
 
         if (engine == PositioningEngine.CAMERA_VIO) {
-            pdrTracker?.start()
+            ensurePdrTrackerStarted()
             cameraController?.start()
             return
         }
@@ -374,19 +677,20 @@ class MainActivity : ComponentActivity() {
 
         try {
             if (arSession == null) {
-                if (!isArCorePackageInstalled()) {
-                    val availability = ArCoreApk.getInstance().checkAvailability(this)
-                    if (availability.isUnsupported) {
-                        switchToCameraVio("Тыльный ширик + гироскоп (визуальная одометрия по полу)")
+                val availability = ArCoreApk.getInstance().checkAvailability(this)
+                if (availability.isUnsupported) {
+                    switchToCameraVio("ARCore не поддерживается — включён тыльный ширик + гироскоп")
+                    return
+                }
+
+                when (ArCoreApk.getInstance().requestInstall(this, !installRequested)) {
+                    ArCoreApk.InstallStatus.INSTALL_REQUESTED -> {
+                        installRequested = true
+                        trackingStatus = TrackingStatus.INITIALIZING
+                        trackingHint = "Установите или обновите «Сервисы Google Play для AR»..."
                         return
                     }
-                    when (ArCoreApk.getInstance().requestInstall(this, !installRequested)) {
-                        ArCoreApk.InstallStatus.INSTALL_REQUESTED -> {
-                            installRequested = true
-                            return
-                        }
-                        ArCoreApk.InstallStatus.INSTALLED -> Unit
-                    }
+                    ArCoreApk.InstallStatus.INSTALLED -> Unit
                 }
 
                 val session = Session(this)
@@ -397,10 +701,23 @@ class MainActivity : ComponentActivity() {
 
             arSession?.resume()
             glSurfaceView?.onResume()
-        } catch (_: UnavailableException) {
-            switchToCameraVio("Тыльный ширик + гироскоп (визуальная одометрия по полу)")
-        } catch (_: Exception) {
-            switchToCameraVio("Тыльный ширик + гироскоп (визуальная одометрия по полу)")
+        } catch (_: UnavailableDeviceNotCompatibleException) {
+            switchToCameraVio("ARCore не поддерживается — включён тыльный ширик + гироскоп")
+        } catch (_: UnavailableArcoreNotInstalledException) {
+            trackingStatus = TrackingStatus.UNAVAILABLE
+            trackingHint = "Установите «Сервисы Google Play для AR» в Google Play"
+        } catch (_: UnavailableApkTooOldException) {
+            trackingStatus = TrackingStatus.UNAVAILABLE
+            trackingHint = "Обновите «Сервисы Google Play для AR» в Google Play"
+        } catch (_: UnavailableUserDeclinedInstallationException) {
+            trackingStatus = TrackingStatus.UNAVAILABLE
+            trackingHint = "Нужно установить/обновить «Сервисы Google Play для AR»"
+        } catch (_: UnavailableSdkTooOldException) {
+            trackingStatus = TrackingStatus.UNAVAILABLE
+            trackingHint = "Требуется обновить ARCore SDK в приложении"
+        } catch (e: Exception) {
+            trackingStatus = TrackingStatus.UNAVAILABLE
+            trackingHint = "Ошибка ARCore: ${e.javaClass.simpleName}: ${e.message}"
         }
     }
 

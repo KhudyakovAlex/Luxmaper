@@ -24,7 +24,10 @@ data class MeasurementPoint(
     val id: Int,
     val position: Point2D,
     val timestampMs: Long,
-    val lux: Float? = null // Будет заполняться камерным люксометром на следующем этапе
+    val lux: Float? = null, // Будет заполняться камерным люксометром на следующем этапе
+    val targetCheckpointId: Int? = null,
+    val errorMeters: Float? = null,
+    val rawArPose: ArPose2D? = null
 )
 
 enum class TrackingStatus {

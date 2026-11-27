@@ -30,6 +30,12 @@ data class DimensionLabel(
     val offsetMeters: Float = 0.25f
 )
 
+data class RouteCheckpoint(
+    val id: Int,
+    val position: Point2D,
+    val title: String
+)
+
 data class FloorPlan(
     val id: String,
     val name: String,
@@ -40,7 +46,8 @@ data class FloorPlan(
     val doors: List<DoorOpening>,
     val dimensions: List<DimensionLabel>,
     val suggestedStartPoint: Point2D,
-    val suggestedStartHeadingDeg: Float = 0f
+    val suggestedStartHeadingDeg: Float = 0f,
+    val testCheckpoints: List<RouteCheckpoint> = emptyList()
 )
 
 object SampleFloorPlans {
@@ -173,6 +180,13 @@ object SampleFloorPlans {
             DimensionLabel(Point2D(4.60f, 7.20f), Point2D(6.20f, 7.20f), "1.60 м", 0.30f)
         )
 
+        val testCheckpoints = listOf(
+            RouteCheckpoint(1, Point2D(0.00f, 1.40f), "К1 левая стена"),
+            RouteCheckpoint(2, Point2D(10.20f, 1.40f), "К2 правая стена"),
+            RouteCheckpoint(3, Point2D(0.00f, 4.55f), "К3 левая стена"),
+            RouteCheckpoint(4, Point2D(0.70f, 7.70f), "К4 левая стена")
+        )
+
         return FloorPlan(
             id = "user_sketch_v1",
             name = "План этажа (по чертежу)",
@@ -184,7 +198,8 @@ object SampleFloorPlans {
             dimensions = dimensions,
             // Стартовая точка: спиной к входной двери (Y=7.20), телефон в 60 см от полотна (Y=6.60), взгляд вдоль коридора (0°)
             suggestedStartPoint = Point2D(5.40f, 6.60f),
-            suggestedStartHeadingDeg = 0f
+            suggestedStartHeadingDeg = 0f,
+            testCheckpoints = testCheckpoints
         )
     }
 }

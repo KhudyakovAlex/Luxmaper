@@ -230,6 +230,57 @@ fun FloorPlanCanvas(
                 drawCircle(color = Color.White, radius = 4f, center = startCenter)
             }
 
+            // 6.1. Контрольные точки на стенах комнат (К1 лев, К2 прав, К3 лев, К4 лев)
+            val checkpoints = floorPlan.testCheckpoints
+            if (checkpoints.isNotEmpty()) {
+                val completedIds = measurementPoints.mapNotNull { it.targetCheckpointId }.toSet()
+                val nextActiveId = checkpoints.firstOrNull { it.id !in completedIds }?.id
+                pointBadgePaint.textSize = (scale * 0.23f).coerceIn(18f, 30f)
+
+                checkpoints.forEach { cp ->
+                    val center = toScreen(cp.position)
+                    val isDone = cp.id in completedIds
+                    val isActive = cp.id == nextActiveId
+                    val outerRadius = when {
+                        isActive -> (scale * 0.28f).coerceIn(18f, 30f)
+                        else -> (scale * 0.22f).coerceIn(14f, 24f)
+                    }
+                    val ringColor = when {
+                        isDone -> Color(0xFF16A34A)
+                        isActive -> Color(0xFF7C3AED)
+                        else -> Color(0xFF64748B)
+                    }
+
+                    if (isActive) {
+                        drawCircle(
+                            color = Color(0xFF7C3AED).copy(alpha = 0.18f),
+                            radius = outerRadius + 10f,
+                            center = center
+                        )
+                    }
+                    drawCircle(color = Color.White, radius = outerRadius, center = center)
+                    drawCircle(
+                        color = ringColor,
+                        radius = outerRadius,
+                        center = center,
+                        style = Stroke(width = if (isActive) 5f else 3f)
+                    )
+                    val cpTextPaint = Paint(pointBadgePaint).apply {
+                        color = when {
+                            isDone -> android.graphics.Color.parseColor("#15803D")
+                            isActive -> android.graphics.Color.parseColor("#6D28D9")
+                            else -> android.graphics.Color.parseColor("#475569")
+                        }
+                    }
+                    drawContext.canvas.nativeCanvas.drawText(
+                        cp.id.toString(),
+                        center.x,
+                        center.y + cpTextPaint.textSize * 0.35f,
+                        cpTextPaint
+                    )
+                }
+            }
+
             // 7. Траектория движения
             if (trajectory.size >= 2) {
                 val trackPath = Path().apply {
@@ -249,11 +300,22 @@ fun FloorPlanCanvas(
                 )
             }
 
-            // 8. Зафиксированные точки замера
+            // 8. Зафиксированные точки замера и вектор расхождения до целевой точки
             pointBadgePaint.textSize = (scale * 0.24f).coerceIn(20f, 32f)
             measurementPoints.forEach { mp ->
                 val center = toScreen(mp.position)
-                val radius = (scale * 0.22f).coerceIn(14f, 24f)
+                val targetCp = mp.targetCheckpointId?.let { id ->
+                    floorPlan.testCheckpoints.firstOrNull { it.id == id }
+                }
+                if (targetCp != null) {
+                    drawLine(
+                        color = Color(0xFFEF4444).copy(alpha = 0.85f),
+                        start = toScreen(targetCp.position),
+                        end = center,
+                        strokeWidth = 3.5f
+                    )
+                }
+                val radius = (scale * 0.20f).coerceIn(12f, 22f)
                 drawCircle(color = Color.White, radius = radius + 3f, center = center)
                 drawCircle(color = Color(0xFFF97316), radius = radius, center = center)
                 drawContext.canvas.nativeCanvas.drawText(
