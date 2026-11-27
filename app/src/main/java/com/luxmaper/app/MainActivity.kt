@@ -340,12 +340,12 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
-     * Калибровка масштаба и поворота по известной точке в конце коридора (центр напротив дверей К1/К2: X=5.40, Y=2.20, 4.40 м от старта).
+     * Калибровка масштаба и поворота по известной точке в конце коридора (`FloorPlan.alignmentPoint`).
      */
     private fun calibrateAtCorridorEnd() {
         if (!isStarted) return
         val planP1 = floorPlan.suggestedStartPoint
-        val planP2 = Point2D(5.40f, 2.20f) // конец коридора напротив дверей Комнат 1 и 2 (4.40 м от старта)
+        val planP2 = floorPlan.alignmentPoint ?: return
 
         if (engine == PositioningEngine.SENSORS_PDR) {
             val curr = currentPlanPose ?: return

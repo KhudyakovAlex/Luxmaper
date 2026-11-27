@@ -13,34 +13,34 @@ class FloorPlanCollisionTest {
 
     @Test
     fun stepThroughOpenDoorway_isAllowed() {
-        // Проход из коридора (5.2, 4.8) в Комнату 3 (4.4, 4.8) через проём 160 см (Y=4.0..5.6)
-        val from = Point2D(5.2f, 4.8f)
-        val to = Point2D(4.4f, 4.8f)
+        // Проход из коридора (5.4, 4.9) в Комнату 3 (4.5, 4.9) через проём 160 см (Y=4.2..5.8)
+        val from = Point2D(5.4f, 4.9f)
+        val to = Point2D(4.5f, 4.9f)
         assertFalse(FloorPlanCollision.crossesAnyWall(plan, from, to))
         assertEquals(to, FloorPlanCollision.resolveStep(plan, from, to))
     }
 
     @Test
     fun stepThroughSolidWall_slidesAlongWall() {
-        // Шаг по диагонали вправо-вверх из коридора (5.8, 5.0) сквозь правую стену коридора (X=6.2)
-        val from = Point2D(5.8f, 5.0f)
-        val to = Point2D(6.5f, 4.4f)
+        // Шаг по диагонали вправо-вверх из коридора (5.9, 5.1) сквозь правую стену коридора (X=6.45)
+        val from = Point2D(5.9f, 5.1f)
+        val to = Point2D(6.6f, 4.5f)
         assertTrue(FloorPlanCollision.crossesAnyWall(plan, from, to))
 
         val resolved = FloorPlanCollision.resolveStep(plan, from, to)
-        // Не должен пересечь X=6.2, но должен продвинуться вверх до Y=4.4
-        assertEquals(5.8f, resolved.x, 0.001f)
-        assertEquals(4.4f, resolved.y, 0.001f)
+        // Не должен пересечь X=6.45, но должен продвинуться вверх до Y=4.5
+        assertEquals(5.9f, resolved.x, 0.001f)
+        assertEquals(4.5f, resolved.y, 0.001f)
     }
 
     @Test
     fun stepSlightlyOffDoorway_funnelsIntoRoom() {
-        // Пользователь идёт влево из коридора (3.8, 2.7) в Комнату 1, чуть зацепив косяк у проёма (Y=1.8..2.6)
-        val from = Point2D(3.8f, 2.7f)
-        val to = Point2D(3.0f, 2.7f)
+        // Пользователь идёт влево из коридора (3.9, 2.8) в Комнату 1, чуть зацепив косяк у проёма (Y=1.9..2.7)
+        val from = Point2D(3.9f, 2.8f)
+        val to = Point2D(3.1f, 2.8f)
         val resolved = FloorPlanCollision.resolveStep(plan, from, to)
-        // Воронка должна завести внутрь Комнаты 1 (x = 3.0) через середину проёма (y = 2.2)
-        assertEquals(3.0f, resolved.x, 0.001f)
-        assertEquals(2.2f, resolved.y, 0.001f)
+        // Воронка должна завести внутрь Комнаты 1 (x = 3.1) через середину проёма (y = 2.3)
+        assertEquals(3.1f, resolved.x, 0.001f)
+        assertEquals(2.3f, resolved.y, 0.001f)
     }
 }
