@@ -1,0 +1,323 @@
+package com.luxmaper.app.ui
+
+import android.graphics.Paint
+import android.graphics.Typeface
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.unit.IntSize
+import com.luxmaper.app.model.FloorPlan
+import com.luxmaper.app.model.MeasurementPoint
+import com.luxmaper.app.model.PlanPose2D
+import com.luxmaper.app.model.Point2D
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.min
+import kotlin.math.sin
+
+@Composable
+fun FloorPlanCanvas(
+    floorPlan: FloorPlan,
+    isStarted: Boolean,
+    currentPose: PlanPose2D?,
+    trajectory: List<Point2D>,
+    measurementPoints: List<MeasurementPoint>,
+    modifier: Modifier = Modifier
+) {
+    var userZoom by remember { mutableFloatStateOf(1f) }
+    var userPan by remember { mutableStateOf(Offset.Zero) }
+
+    val marginMeters = 1.0f
+
+    fun computeBaseTransform(size: IntSize): Triple<Float, Float, Float> {
+        if (size.width <= 0 || size.height <= 0) return Triple(1f, 0f, 0f)
+        val totalW = floorPlan.widthMeters + marginMeters * 2f
+        val totalH = floorPlan.heightMeters + marginMeters * 2f
+        val baseScale = min(size.width / totalW, size.height / totalH)
+        val scale = baseScale * userZoom
+        val originX = (size.width - floorPlan.widthMeters * scale) / 2f + userPan.x
+        val originY = (size.height - floorPlan.heightMeters * scale) / 2f + userPan.y
+        return Triple(scale, originX, originY)
+    }
+
+    val roomNamePaint = remember {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.parseColor("#334155")
+            textAlign = Paint.Align.CENTER
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+    }
+    val dimPaint = remember {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.parseColor("#64748B")
+            textAlign = Paint.Align.CENTER
+        }
+    }
+    val startLabelPaint = remember {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.parseColor("#15803D")
+            textAlign = Paint.Align.CENTER
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+    }
+    val pointBadgePaint = remember {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.WHITE
+            textAlign = Paint.Align.CENTER
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(Color(0xFFF8FAFC))
+            .pointerInput(floorPlan) {
+                detectTransformGestures { _, pan, zoom, _ ->
+                    userZoom = (userZoom * zoom).coerceIn(0.6f, 4.0f)
+                    userPan += pan
+                }
+            }
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val (scale, originX, originY) = computeBaseTransform(
+                IntSize(size.width.toInt(), size.height.toInt())
+            )
+            if (scale <= 0f) return@Canvas
+
+            fun toScreen(p: Point2D): Offset = Offset(
+                x = originX + p.x * scale,
+                y = originY + p.y * scale
+            )
+
+            // 1. Метровая сетка
+            drawMetricGrid(floorPlan, scale, originX, originY)
+
+            // 2. Заливка комнат
+            floorPlan.rooms.forEachIndexed { index, room ->
+                val fillColor = if (room.name == "Коридор") {
+                    Color(0xFFE2E8F0).copy(alpha = 0.55f)
+                } else {
+                    val palette = listOf(
+                        Color(0xFFDBEAFE),
+                        Color(0xFFDCFCE7),
+                        Color(0xFFFEF3C7),
+                        Color(0xFFF3E8FF)
+                    )
+                    palette[index % palette.size].copy(alpha = 0.55f)
+                }
+                val path = Path().apply {
+                    room.polygon.forEachIndexed { i, pt ->
+                        val s = toScreen(pt)
+                        if (i == 0) moveTo(s.x, s.y) else lineTo(s.x, s.y)
+                    }
+                    close()
+                }
+                drawPath(path = path, color = fillColor)
+            }
+
+            // 3. Дверные проёмы
+            val doorDash = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
+            floorPlan.doors.forEach { door ->
+                drawLine(
+                    color = Color(0xFF0EA5E9),
+                    start = toScreen(door.start),
+                    end = toScreen(door.end),
+                    strokeWidth = (scale * 0.08f).coerceIn(3f, 8f),
+                    pathEffect = doorDash
+                )
+            }
+
+            // 4. Стены
+            val wallStroke = (scale * 0.10f).coerceIn(4f, 12f)
+            floorPlan.walls.forEach { wall ->
+                drawLine(
+                    color = Color(0xFF0F172A),
+                    start = toScreen(wall.start),
+                    end = toScreen(wall.end),
+                    strokeWidth = wallStroke,
+                    cap = StrokeCap.Square
+                )
+            }
+
+            // 5. Подписи комнат и размеров
+            roomNamePaint.textSize = (scale * 0.34f).coerceIn(22f, 44f)
+            dimPaint.textSize = (scale * 0.25f).coerceIn(18f, 34f)
+            startLabelPaint.textSize = (scale * 0.24f).coerceIn(18f, 30f)
+
+            floorPlan.rooms.forEach { room ->
+                val pos = toScreen(room.labelPos)
+                drawContext.canvas.nativeCanvas.drawText(
+                    room.name,
+                    pos.x,
+                    pos.y,
+                    roomNamePaint
+                )
+                if (room.sizeHint.isNotEmpty()) {
+                    drawContext.canvas.nativeCanvas.drawText(
+                        room.sizeHint,
+                        pos.x,
+                        pos.y + dimPaint.textSize * 1.25f,
+                        dimPaint
+                    )
+                }
+            }
+
+            floorPlan.dimensions.forEach { dim ->
+                val midX = (dim.start.x + dim.end.x) / 2f
+                val midY = (dim.start.y + dim.end.y) / 2f
+                val isHorizontal = abs(dim.end.x - dim.start.x) >= abs(dim.end.y - dim.start.y)
+                val labelPt = if (isHorizontal) {
+                    Point2D(midX, midY + dim.offsetMeters)
+                } else {
+                    Point2D(midX + dim.offsetMeters, midY)
+                }
+                val screenPt = toScreen(labelPt)
+                drawContext.canvas.nativeCanvas.drawText(
+                    dim.text,
+                    screenPt.x,
+                    screenPt.y,
+                    dimPaint
+                )
+            }
+
+            // 6. Фиксированная точка старта (60 см от входной двери)
+            val startCenter = toScreen(floorPlan.suggestedStartPoint)
+            if (!isStarted) {
+                val rad = Math.toRadians(floorPlan.suggestedStartHeadingDeg.toDouble()).toFloat()
+                val arrowLen = scale * 0.85f
+                val tip = Offset(
+                    x = startCenter.x + sin(rad) * arrowLen,
+                    y = startCenter.y - cos(rad) * arrowLen
+                )
+                drawLine(
+                    color = Color(0xFF16A34A),
+                    start = startCenter,
+                    end = tip,
+                    strokeWidth = 7f,
+                    cap = StrokeCap.Round
+                )
+                drawCircle(color = Color(0xFF16A34A), radius = 15f, center = startCenter)
+                drawCircle(color = Color.White, radius = 6f, center = startCenter)
+                drawContext.canvas.nativeCanvas.drawText(
+                    "Старт (60 см)",
+                    startCenter.x,
+                    tip.y - 12f,
+                    startLabelPaint
+                )
+            } else {
+                drawCircle(color = Color(0xFF16A34A), radius = 9f, center = startCenter)
+                drawCircle(color = Color.White, radius = 4f, center = startCenter)
+            }
+
+            // 7. Траектория движения
+            if (trajectory.size >= 2) {
+                val trackPath = Path().apply {
+                    trajectory.forEachIndexed { idx, pt ->
+                        val s = toScreen(pt)
+                        if (idx == 0) moveTo(s.x, s.y) else lineTo(s.x, s.y)
+                    }
+                }
+                drawPath(
+                    path = trackPath,
+                    color = Color(0xFF2563EB),
+                    style = Stroke(
+                        width = (scale * 0.09f).coerceIn(5f, 11f),
+                        cap = StrokeCap.Round,
+                        join = StrokeJoin.Round
+                    )
+                )
+            }
+
+            // 8. Зафиксированные точки замера
+            pointBadgePaint.textSize = (scale * 0.24f).coerceIn(20f, 32f)
+            measurementPoints.forEach { mp ->
+                val center = toScreen(mp.position)
+                val radius = (scale * 0.22f).coerceIn(14f, 24f)
+                drawCircle(color = Color.White, radius = radius + 3f, center = center)
+                drawCircle(color = Color(0xFFF97316), radius = radius, center = center)
+                drawContext.canvas.nativeCanvas.drawText(
+                    mp.id.toString(),
+                    center.x,
+                    center.y + pointBadgePaint.textSize * 0.35f,
+                    pointBadgePaint
+                )
+            }
+
+            // 9. Текущая позиция и направление взгляда оператора
+            if (isStarted && currentPose != null) {
+                val center = toScreen(Point2D(currentPose.x, currentPose.y))
+                val coneRadius = (scale * 0.95f).coerceIn(38f, 92f)
+                val halfFov = (PI / 6.0).toFloat()
+
+                val leftAngle = currentPose.headingRad - halfFov
+                val rightAngle = currentPose.headingRad + halfFov
+                val conePath = Path().apply {
+                    moveTo(center.x, center.y)
+                    lineTo(
+                        center.x + sin(leftAngle) * coneRadius,
+                        center.y - cos(leftAngle) * coneRadius
+                    )
+                    lineTo(
+                        center.x + sin(rightAngle) * coneRadius,
+                        center.y - cos(rightAngle) * coneRadius
+                    )
+                    close()
+                }
+                drawPath(path = conePath, color = Color(0xFF2563EB).copy(alpha = 0.28f))
+
+                drawCircle(color = Color.White, radius = 19f, center = center)
+                drawCircle(color = Color(0xFF2563EB), radius = 14f, center = center)
+            }
+        }
+    }
+}
+
+private fun DrawScope.drawMetricGrid(
+    floorPlan: FloorPlan,
+    scale: Float,
+    originX: Float,
+    originY: Float
+) {
+    val maxX = floorPlan.widthMeters.toInt() + 1
+    val maxY = floorPlan.heightMeters.toInt() + 1
+
+    for (x in 0..maxX) {
+        val sx = originX + x * scale
+        drawLine(
+            color = Color(0xFFE2E8F0),
+            start = Offset(sx, originY),
+            end = Offset(sx, originY + maxY * scale),
+            strokeWidth = 1.5f
+        )
+    }
+    for (y in 0..maxY) {
+        val sy = originY + y * scale
+        drawLine(
+            color = Color(0xFFE2E8F0),
+            start = Offset(originX, sy),
+            end = Offset(originX + maxX * scale, sy),
+            strokeWidth = 1.5f
+        )
+    }
+}
