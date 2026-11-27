@@ -33,9 +33,11 @@ import com.luxmaper.app.model.PositioningEngine
 import com.luxmaper.app.model.SampleFloorPlans
 import com.luxmaper.app.model.TrackingStatus
 import com.luxmaper.app.positioning.CoordinateTransform
+import com.luxmaper.app.positioning.DoorAnchoring
 import com.luxmaper.app.positioning.FloorPlanCollision
 import com.luxmaper.app.positioning.PdrTracker
 import com.luxmaper.app.positioning.VisualOdometryTracker
+import com.luxmaper.app.session.SessionLogger
 import com.luxmaper.app.ui.PositioningScreen
 import kotlin.math.abs
 import kotlin.math.cos
@@ -77,6 +79,10 @@ class MainActivity : ComponentActivity() {
     private var lastValidArTimeMs: Long = 0L
     private var consecutiveDivergedFrames: Int = 0
     private var pendingReanchorPlanPose: PlanPose2D? = null
+    private val doorAnchoring = DoorAnchoring(floorPlan)
+
+    @Volatile
+    private var sessionLogger: SessionLogger? = null
     private var hasArPose by mutableStateOf(false)
     private var arScaleFactor by mutableFloatStateOf(1f)
     private var isDepthSupported by mutableStateOf(false)
@@ -110,6 +116,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
         hasCameraPermission = ContextCompat.checkSelfPermission(
             this,
@@ -174,6 +181,13 @@ class MainActivity : ComponentActivity() {
                                 rawArPose = if (engine == PositioningEngine.ARCORE) latestArPose else null
                             )
                         )
+                        sessionLogger?.logEvent(
+                            "POINT",
+                            "id=$nextId;checkpoint=${targetCp?.id ?: ""};" +
+                                "target_x=${targetCp?.position?.x ?: ""};target_y=${targetCp?.position?.y ?: ""};" +
+                                "error_cm=${errMeters?.let { (it * 100f).toInt() } ?: ""}",
+                            Point2D(pose.x, pose.y)
+                        )
                         if (errMeters != null) {
                             val allErrors = measurementPoints.mapNotNull { it.errorMeters }
                             infoBanner = if (allErrors.size >= floorPlan.testCheckpoints.size) {
@@ -192,6 +206,7 @@ class MainActivity : ComponentActivity() {
                         wallCollisionEnabled = !wallCollisionEnabled
                     },
                     onRestart = {
+                        closeSessionLog("restart")
                         isStarted = false
                         coordinateTransform = null
                         currentPlanPose = null
@@ -240,6 +255,13 @@ class MainActivity : ComponentActivity() {
                 val mapped = transform.arToPlan(arPose)
                 currentPlanPose = mapped
                 trajectory.add(Point2D(mapped.x, mapped.y))
+                doorAnchoring.reset()
+
+                closeSessionLog("new_start")
+                sessionLogger = SessionLogger.start(this, floorPlan)?.also { logger ->
+                    logger.logEvent("START", "heading_deg=${floorPlan.suggestedStartHeadingDeg}", startPt)
+                    logger.logTransform("start", transform)
+                }
             }
 
             PositioningEngine.CAMERA_VIO,
@@ -262,6 +284,7 @@ class MainActivity : ComponentActivity() {
     private fun selectEngine(target: PositioningEngine) {
         if (engine == target) return
         // Сбрасываем текущий обход при смене движка
+        closeSessionLog("engine_change")
         isStarted = false
         coordinateTransform = null
         currentPlanPose = null
@@ -386,10 +409,17 @@ class MainActivity : ComponentActivity() {
             CoordinateTransform.normalizeAngleRad(calibrated.rotationRad - oldRot).toDouble()
         )
 
-        coordinateTransform = calibrated
+        // Дальше ведём трек от точки «Конец кор.»: расхождение длины отрезка не уходит дальше по маршруту
+        val snapped = calibrated.copy(
+            arOriginX = p2.x,
+            arOriginZ = p2.z,
+            planOriginX = planP2.x,
+            planOriginY = planP2.y
+        )
+        coordinateTransform = snapped
         arScaleFactor = 1f
 
-        // Перерисовываем весь пройденный трек с выровненным углом
+        // Перерисовываем пройденный трек (от старта) с выровненным углом
         trajectory.clear()
         var dist = 0f
         var prevPlan: Point2D? = null
@@ -408,8 +438,9 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
-        val mapped = calibrated.arToPlan(p2)
+        val mapped = snapped.arToPlan(p2)
         currentPlanPose = mapped
+        trajectory.add(Point2D(mapped.x, mapped.y))
         totalDistanceMeters = dist
 
         // Пересчитываем уже поставленные точки (например, точку 1) в выровненной системе координат
@@ -423,12 +454,51 @@ class MainActivity : ComponentActivity() {
             measurementPoints[i] = mp.copy(position = newPt, errorMeters = newErr)
         }
 
+        doorAnchoring.reset()
+
         infoBanner = String.format(
             java.util.Locale.US,
             "Ось выровнена (%+.1f°), длина %+.0f см",
             deltaDeg,
             distDiffMeters * 100f
         )
+        sessionLogger?.apply {
+            logEvent(
+                "ALIGN",
+                String.format(
+                    java.util.Locale.US,
+                    "delta_deg=%.2f;ar_len_minus_plan_cm=%.1f;plan_len_m=%.3f",
+                    deltaDeg,
+                    distDiffMeters * 100f,
+                    hypot(planP2.x - planP1.x, planP2.y - planP1.y)
+                ),
+                planP2
+            )
+            logTransform("align", snapped)
+        }
+    }
+
+    private fun closeSessionLog(reason: String) {
+        sessionLogger?.let { logger ->
+            logger.logEvent("END", "reason=$reason")
+            logger.close()
+        }
+        sessionLogger = null
+    }
+
+    private fun reanchorAt(arPose: ArPose2D, planPose: PlanPose2D, reason: String) {
+        val transform = CoordinateTransform.fromOnePointAndHeading(
+            arPose = arPose,
+            planPoint = Point2D(planPose.x, planPose.y),
+            planHeadingDeg = Math.toDegrees(planPose.headingRad.toDouble()).toFloat(),
+            scale = arScaleFactor
+        )
+        coordinateTransform = transform
+        doorAnchoring.reset()
+        sessionLogger?.apply {
+            logEvent(reason, "", Point2D(planPose.x, planPose.y))
+            logTransform(reason.lowercase(), transform)
+        }
     }
 
     private fun setupArSurfaceIfNeeded() {
@@ -472,14 +542,7 @@ class MainActivity : ComponentActivity() {
                     if (stepMeters > maxAllowedStep) {
                         // Если ARCore после паузы перепрыгнул в другую точку — перепривязываемся, не убивая сессию
                         if (isStarted && currentPlanPose != null) {
-                            val curr = currentPlanPose!!
-                            val currHeadingDeg = Math.toDegrees(curr.headingRad.toDouble()).toFloat()
-                            coordinateTransform = CoordinateTransform.fromOnePointAndHeading(
-                                arPose = arPose,
-                                planPoint = Point2D(curr.x, curr.y),
-                                planHeadingDeg = currHeadingDeg,
-                                scale = arScaleFactor
-                            )
+                            reanchorAt(arPose, currentPlanPose!!, "OUTLIER_JUMP")
                         }
                         lastValidArPose = arPose
                         lastValidArTimeMs = now
@@ -499,21 +562,41 @@ class MainActivity : ComponentActivity() {
                 // Если был авто-перезапуск ARCore во время обхода — бесшовно привязываемся к последней хорошей точке
                 val reanchor = pendingReanchorPlanPose
                 if (isStarted && reanchor != null) {
-                    val reanchorHeadingDeg = Math.toDegrees(reanchor.headingRad.toDouble()).toFloat()
-                    coordinateTransform = CoordinateTransform.fromOnePointAndHeading(
-                        arPose = arPose,
-                        planPoint = Point2D(reanchor.x, reanchor.y),
-                        planHeadingDeg = reanchorHeadingDeg,
-                        scale = arScaleFactor
-                    )
+                    reanchorAt(arPose, reanchor, "REANCHOR")
                     pendingReanchorPlanPose = null
                     trackingHint = null
                 }
 
-                val transform = coordinateTransform
+                var transform = coordinateTransform
                 if (isStarted && transform != null) {
-                    val mapped = transform.arToPlan(arPose)
+                    doorAnchoring.update(transform, arPose, now)?.let { corr ->
+                        transform = corr.transform
+                        coordinateTransform = corr.transform
+                        infoBanner = String.format(
+                            java.util.Locale.US,
+                            "Проём %s м: поправка %.0f см",
+                            corr.door.label,
+                            corr.shiftMeters * 100f
+                        )
+                        sessionLogger?.apply {
+                            logEvent(
+                                "DOOR_SNAP",
+                                String.format(
+                                    java.util.Locale.US,
+                                    "door=%s;est_x=%.3f;est_y=%.3f;shift_cm=%.1f",
+                                    corr.door.label,
+                                    corr.estimated.x,
+                                    corr.estimated.y,
+                                    corr.shiftMeters * 100f
+                                ),
+                                corr.corrected
+                            )
+                            logTransform("door", corr.transform)
+                        }
+                    }
+                    val mapped = transform!!.arToPlan(arPose)
                     currentPlanPose = mapped
+                    sessionLogger?.logPose(arPose, mapped)
                     val lastRaw = arTrajectory.lastOrNull()
                     if (lastRaw == null || hypot(arPose.x - lastRaw.x, arPose.z - lastRaw.z) >= 0.06f) {
                         arTrajectory.add(arPose)
@@ -531,6 +614,7 @@ class MainActivity : ComponentActivity() {
             renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
         }
 
+        renderer.rawFrameListener = { frame -> sessionLogger?.logFrame(frame) }
         arRenderer = renderer
         glSurfaceView = surfaceView
     }
@@ -621,6 +705,7 @@ class MainActivity : ComponentActivity() {
         }
         trackingStatus = TrackingStatus.INITIALIZING
         trackingHint = reason
+        sessionLogger?.logEvent("DIVERGENCE", "reason=$reason")
 
         try {
             // Сначала ставим GLSurfaceView на паузу, чтобы не было гонки с GL-потоком и чёрного экрана
@@ -727,10 +812,15 @@ class MainActivity : ComponentActivity() {
         pdrTracker?.stop()
         glSurfaceView?.onPause()
         arSession?.pause()
+        sessionLogger?.apply {
+            logEvent("APP_PAUSE")
+            flush()
+        }
     }
 
     override fun onDestroy() {
         super.onDestroy()
+        closeSessionLog("destroy")
         cameraController?.stop()
         pdrTracker?.stop()
         arRenderer?.detachSession()

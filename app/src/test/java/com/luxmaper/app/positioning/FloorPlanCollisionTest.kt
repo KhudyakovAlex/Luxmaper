@@ -13,9 +13,9 @@ class FloorPlanCollisionTest {
 
     @Test
     fun stepThroughOpenDoorway_isAllowed() {
-        // Проход из коридора (5.4, 4.9) в Комнату 3 (4.5, 4.9) через проём 160 см (Y=4.2..5.8)
-        val from = Point2D(5.4f, 4.9f)
-        val to = Point2D(4.5f, 4.9f)
+        // Проход из коридора (5.4, 5.75) в Комнату 3 (4.5, 5.75) через проём 80 см (Y=5.35..6.15)
+        val from = Point2D(5.4f, 5.75f)
+        val to = Point2D(4.5f, 5.75f)
         assertFalse(FloorPlanCollision.crossesAnyWall(plan, from, to))
         assertEquals(to, FloorPlanCollision.resolveStep(plan, from, to))
     }

@@ -62,10 +62,10 @@ object SampleFloorPlans {
      * - Комната 1: 3.40 x 2.80 м (проём 0.80 м в коридор)
      * - Верхняя часть коридора между Комнатами 1 и 2: 2.80 м
      * - Комната 2: 4.00 x 2.80 м (проём 0.80 м)
-     * - Комната 3: 4.80 x 3.50 м (проём 1.60 м, простенок снизу 0.70 м)
+     * - Комната 3: 4.80 x 3.50 м (проём 0.80 м, простенок снизу 0.35 м)
      * - Коридор: ширина 1.40 м
      * - Комната 4: 3.90 x 2.80 м (сдвинута вправо на 0.70 м от левой стены Комнаты 3),
-     *   правая стена 1.90 м от нижней стены, выше неё проход 0.90 м в прихожую
+     *   правая стена 1.90 м от нижней стены, выше неё проём 0.87 м в прихожую
      * - Прихожая у входа: 1.60 м, входная дверь 0.80 м по центру
      */
     fun userSketchPlan(): FloorPlan {
@@ -150,13 +150,14 @@ object SampleFloorPlans {
             // Комната 3 (верхняя стена общая с Комнатой 1 и нижней гранью верхней части коридора)
             WallSegment(Point2D(0.05f, 2.95f), Point2D(4.95f, 2.95f)),
             WallSegment(Point2D(0.05f, 6.55f), Point2D(4.95f, 6.55f)),
-            WallSegment(Point2D(4.95f, 2.95f), Point2D(4.95f, 4.20f)),
-            WallSegment(Point2D(4.95f, 5.80f), Point2D(4.95f, 6.55f)),
+            WallSegment(Point2D(4.95f, 2.95f), Point2D(4.95f, 5.35f)),
+            WallSegment(Point2D(4.95f, 6.15f), Point2D(4.95f, 6.55f)),
 
             // Правая стена коридора (продолжение левой стены Комнаты 2 под проёмом)
             WallSegment(Point2D(6.45f, 2.70f), Point2D(6.45f, 7.55f)),
 
             // Комната 4
+            WallSegment(Point2D(4.75f, 6.55f), Point2D(4.75f, 6.63f)),
             WallSegment(Point2D(0.75f, 6.55f), Point2D(0.75f, 9.45f)),
             WallSegment(Point2D(0.75f, 9.45f), Point2D(4.75f, 9.45f)),
             WallSegment(Point2D(4.75f, 7.50f), Point2D(4.75f, 9.45f)),
@@ -169,8 +170,8 @@ object SampleFloorPlans {
         val doors = listOf(
             DoorOpening(Point2D(3.55f, 1.90f), Point2D(3.55f, 2.70f), "0.8"),
             DoorOpening(Point2D(6.45f, 1.90f), Point2D(6.45f, 2.70f), "0.8"),
-            DoorOpening(Point2D(4.95f, 4.20f), Point2D(4.95f, 5.80f), "1.6"),
-            DoorOpening(Point2D(4.75f, 6.60f), Point2D(4.75f, 7.50f), "0.9"),
+            DoorOpening(Point2D(4.95f, 5.35f), Point2D(4.95f, 6.15f), "0.8"),
+            DoorOpening(Point2D(4.75f, 6.63f), Point2D(4.75f, 7.50f), "0.87"),
             DoorOpening(Point2D(5.20f, 7.55f), Point2D(6.00f, 7.55f), "0.8")
         )
 
@@ -206,8 +207,8 @@ object SampleFloorPlans {
             // Спиной к входной двери (внутренняя грань Y=7.50), телефон в 60 см от полотна, взгляд вдоль коридора (0°)
             suggestedStartPoint = Point2D(5.60f, 6.90f),
             suggestedStartHeadingDeg = 0f,
-            // Конец коридора напротив центров дверей Комнат 1 и 2 (4.60 м от старта)
-            alignmentPoint = Point2D(5.60f, 2.30f),
+            // Центр коридора (X=5.70) напротив центров дверей Комнат 1 и 2
+            alignmentPoint = Point2D(5.70f, 2.30f),
             testCheckpoints = testCheckpoints
         )
     }

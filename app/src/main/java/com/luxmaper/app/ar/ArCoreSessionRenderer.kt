@@ -27,6 +27,20 @@ data class ArFrameUpdate(
     val centerDepthMeters: Float?
 )
 
+/** Сырой кадр ARCore для лога сессии: полная 3D-поза камеры (если есть трекинг). */
+data class ArRawFrame(
+    val timestampNs: Long,
+    val trackingState: TrackingState,
+    val failureReason: TrackingFailureReason,
+    val tx: Float,
+    val ty: Float,
+    val tz: Float,
+    val qx: Float,
+    val qy: Float,
+    val qz: Float,
+    val qw: Float
+)
+
 /**
  * Управляет ARCore Session внутри GLSurfaceView.Renderer:
  * - привязывает OES-текстуру камеры;
@@ -62,6 +76,10 @@ class ArCoreSessionRenderer(
     private var lastEmitTimeMs = 0L
     private var lastTrackingTimeMs = 0L
     private var lastGoodPose: ArPose2D? = null
+
+    /** Вызывается на GL-потоке для каждого кадра камеры (без прореживания и гистерезиса). */
+    @Volatile
+    var rawFrameListener: ((ArRawFrame) -> Unit)? = null
 
     fun attachSession(newSession: Session) {
         session = newSession
@@ -124,6 +142,7 @@ class ArCoreSessionRenderer(
 
             val frame = currentSession.update()
             backgroundRenderer.draw(frame)
+            rawFrameListener?.let { listener -> emitRawFrame(frame, listener) }
 
             val now = System.currentTimeMillis()
             if (now - lastEmitTimeMs < 33L) return // ~30 Гц достаточно для плавного UI
@@ -195,6 +214,24 @@ class ArCoreSessionRenderer(
         } catch (_: Throwable) {
             // Игнорируем единичные сбои кадра при сворачивании/пересоздании поверхности
         }
+    }
+
+    private fun emitRawFrame(frame: Frame, listener: (ArRawFrame) -> Unit) {
+        val camera = frame.camera
+        val state = camera.trackingState
+        val raw = if (state == TrackingState.TRACKING) {
+            val p = camera.pose
+            ArRawFrame(
+                frame.timestamp, state, camera.trackingFailureReason,
+                p.tx(), p.ty(), p.tz(), p.qx(), p.qy(), p.qz(), p.qw()
+            )
+        } else {
+            ArRawFrame(
+                frame.timestamp, state, camera.trackingFailureReason,
+                Float.NaN, Float.NaN, Float.NaN, Float.NaN, Float.NaN, Float.NaN, Float.NaN
+            )
+        }
+        listener(raw)
     }
 
     /**
