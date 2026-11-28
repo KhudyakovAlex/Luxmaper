@@ -33,6 +33,7 @@ import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 @Composable
@@ -230,57 +231,6 @@ fun FloorPlanCanvas(
                 drawCircle(color = Color.White, radius = 4f, center = startCenter)
             }
 
-            // 6.1. Контрольные точки на стенах комнат (К1 лев, К2 прав, К3 лев, К4 лев)
-            val checkpoints = floorPlan.testCheckpoints
-            if (checkpoints.isNotEmpty()) {
-                val completedIds = measurementPoints.mapNotNull { it.targetCheckpointId }.toSet()
-                val nextActiveId = checkpoints.firstOrNull { it.id !in completedIds }?.id
-                pointBadgePaint.textSize = (scale * 0.23f).coerceIn(18f, 30f)
-
-                checkpoints.forEach { cp ->
-                    val center = toScreen(cp.position)
-                    val isDone = cp.id in completedIds
-                    val isActive = cp.id == nextActiveId
-                    val outerRadius = when {
-                        isActive -> (scale * 0.28f).coerceIn(18f, 30f)
-                        else -> (scale * 0.22f).coerceIn(14f, 24f)
-                    }
-                    val ringColor = when {
-                        isDone -> Color(0xFF16A34A)
-                        isActive -> Color(0xFF7C3AED)
-                        else -> Color(0xFF64748B)
-                    }
-
-                    if (isActive) {
-                        drawCircle(
-                            color = Color(0xFF7C3AED).copy(alpha = 0.18f),
-                            radius = outerRadius + 10f,
-                            center = center
-                        )
-                    }
-                    drawCircle(color = Color.White, radius = outerRadius, center = center)
-                    drawCircle(
-                        color = ringColor,
-                        radius = outerRadius,
-                        center = center,
-                        style = Stroke(width = if (isActive) 5f else 3f)
-                    )
-                    val cpTextPaint = Paint(pointBadgePaint).apply {
-                        color = when {
-                            isDone -> android.graphics.Color.parseColor("#15803D")
-                            isActive -> android.graphics.Color.parseColor("#6D28D9")
-                            else -> android.graphics.Color.parseColor("#475569")
-                        }
-                    }
-                    drawContext.canvas.nativeCanvas.drawText(
-                        cp.id.toString(),
-                        center.x,
-                        center.y + cpTextPaint.textSize * 0.35f,
-                        cpTextPaint
-                    )
-                }
-            }
-
             // 7. Траектория движения
             if (trajectory.size >= 2) {
                 val trackPath = Path().apply {
@@ -315,15 +265,46 @@ fun FloorPlanCanvas(
                         strokeWidth = 3.5f
                     )
                 }
-                val radius = (scale * 0.20f).coerceIn(12f, 22f)
+                val lux = mp.lux
+                val radius = if (lux != null) {
+                    (scale * 0.78f).coerceIn(52f, 86f)
+                } else {
+                    (scale * 0.20f).coerceIn(12f, 22f)
+                }
+                val fill = lux?.let { luxCircleColor(it) } ?: Color(0xFFF97316)
                 drawCircle(color = Color.White, radius = radius + 3f, center = center)
-                drawCircle(color = Color(0xFFF97316), radius = radius, center = center)
-                drawContext.canvas.nativeCanvas.drawText(
-                    mp.id.toString(),
-                    center.x,
-                    center.y + pointBadgePaint.textSize * 0.35f,
-                    pointBadgePaint
-                )
+                drawCircle(color = fill, radius = radius, center = center)
+                if (lux != null) {
+                    val label = lux.roundToInt().toString()
+                    val lightFill = fill.red * 0.299f + fill.green * 0.587f + fill.blue * 0.114f > 0.62f
+                    pointBadgePaint.color = if (lightFill) {
+                        android.graphics.Color.parseColor("#1E293B")
+                    } else {
+                        android.graphics.Color.WHITE
+                    }
+                    var textSize = radius * 0.72f
+                    pointBadgePaint.textSize = textSize
+                    while (textSize > 11f && pointBadgePaint.measureText(label) > radius * 1.55f) {
+                        textSize -= 1f
+                        pointBadgePaint.textSize = textSize
+                    }
+                    val metrics = pointBadgePaint.fontMetrics
+                    drawContext.canvas.nativeCanvas.drawText(
+                        label,
+                        center.x,
+                        center.y - (metrics.ascent + metrics.descent) / 2f,
+                        pointBadgePaint
+                    )
+                } else {
+                    pointBadgePaint.color = android.graphics.Color.WHITE
+                    pointBadgePaint.textSize = (scale * 0.24f).coerceIn(20f, 32f)
+                    drawContext.canvas.nativeCanvas.drawText(
+                        mp.id.toString(),
+                        center.x,
+                        center.y + pointBadgePaint.textSize * 0.35f,
+                        pointBadgePaint
+                    )
+                }
             }
 
             // 9. Текущая позиция и направление взгляда оператора

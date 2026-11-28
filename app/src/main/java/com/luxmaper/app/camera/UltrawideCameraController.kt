@@ -9,6 +9,8 @@ import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.CaptureResult
+import android.hardware.camera2.TotalCaptureResult
 import android.hardware.camera2.params.OutputConfiguration
 import android.hardware.camera2.params.SessionConfiguration
 import android.media.ImageReader
@@ -47,7 +49,8 @@ class UltrawideCameraController(
     private val context: Context,
     private val onCameraSelected: (SelectedCameraInfo) -> Unit,
     private val onLumaFrame: (ByteArray, CameraIntrinsics) -> Unit,
-    private val onError: (String) -> Unit
+    private val onError: (String) -> Unit,
+    private val onBrightness: ((meanLuma: Float, exposureNs: Long, iso: Int) -> Unit)? = null
 ) {
 
     private val cameraManager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
@@ -77,6 +80,12 @@ class UltrawideCameraController(
 
     @Volatile
     private var releaseLatch: CountDownLatch? = null
+
+    @Volatile
+    private var lastExposureNs: Long = 0L
+
+    @Volatile
+    private var lastIso: Int = 0
 
     private val targetWidth = 160
     private val targetHeight = 120
@@ -380,6 +389,12 @@ class UltrawideCameraController(
                     val intr = activeIntrinsics ?: return@setOnImageAvailableListener
                     downsampleYPlane(image.planes[0], image.width, image.height, lumaBuffer)
                     onLumaFrame(lumaBuffer, intr)
+                    onBrightness?.let { callback ->
+                        var sum = 0
+                        for (sample in lumaBuffer) sum += sample.toInt() and 0xFF
+                        val mean = sum.toFloat() / (lumaBuffer.size * 255f)
+                        callback(mean, lastExposureNs, lastIso)
+                    }
                 } finally {
                     image.close()
                 }
@@ -420,7 +435,20 @@ class UltrawideCameraController(
                                 set(CaptureRequest.CONTROL_ZOOM_RATIO, info.zoomRatio)
                             }
                         }
-                        session.setRepeatingRequest(req.build(), null, handler)
+                        session.setRepeatingRequest(
+                            req.build(),
+                            object : CameraCaptureSession.CaptureCallback() {
+                                override fun onCaptureCompleted(
+                                    session: CameraCaptureSession,
+                                    request: CaptureRequest,
+                                    result: TotalCaptureResult
+                                ) {
+                                    result.get(CaptureResult.SENSOR_EXPOSURE_TIME)?.let { lastExposureNs = it }
+                                    result.get(CaptureResult.SENSOR_SENSITIVITY)?.let { lastIso = it }
+                                }
+                            },
+                            handler
+                        )
                     } catch (e: Exception) {
                         onError("Ошибка потока камеры: ${e.message}")
                     }

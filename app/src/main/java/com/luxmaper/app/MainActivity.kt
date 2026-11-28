@@ -4,6 +4,9 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.opengl.GLSurfaceView
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.view.TextureView
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -26,7 +29,9 @@ import com.google.ar.core.exceptions.UnavailableDeviceNotCompatibleException
 import com.google.ar.core.exceptions.UnavailableSdkTooOldException
 import com.google.ar.core.exceptions.UnavailableUserDeclinedInstallationException
 import com.luxmaper.app.ar.ArCoreSessionRenderer
+import com.luxmaper.app.camera.LuxEstimator
 import com.luxmaper.app.camera.UltrawideCameraController
+import com.luxmaper.app.feedback.ScanFeedback
 import com.luxmaper.app.model.ArPose2D
 import com.luxmaper.app.model.MeasurementPoint
 import com.luxmaper.app.model.PlanPose2D
@@ -34,10 +39,12 @@ import com.luxmaper.app.model.Point2D
 import com.luxmaper.app.model.PositioningEngine
 import com.luxmaper.app.model.SampleFloorPlans
 import com.luxmaper.app.model.TrackingStatus
+import com.luxmaper.app.positioning.AttitudeSample
 import com.luxmaper.app.positioning.CoordinateTransform
 import com.luxmaper.app.positioning.DoorAnchoring
 import com.luxmaper.app.positioning.FloorPlanCollision
 import com.luxmaper.app.positioning.PdrTracker
+import com.luxmaper.app.positioning.PhoneAttitude
 import com.luxmaper.app.positioning.VisualOdometryTracker
 import com.luxmaper.app.session.SessionLogger
 import com.luxmaper.app.ui.PositioningScreen
@@ -87,6 +94,26 @@ class MainActivity : ComponentActivity() {
     private var sessionLogger: SessionLogger? = null
 
     private var cameraResumeAttempts = 0
+
+    private enum class LuxPhase { IDLE, CAPTURE, WAIT_WALKING }
+
+    private val luxHandler = Handler(Looper.getMainLooper())
+    private val scanFeedback by lazy { ScanFeedback(this) }
+    private val phoneAttitude by lazy {
+        PhoneAttitude(this) { sample -> runOnUiThread { onPhoneAttitude(sample) } }
+    }
+    private var luxPhase = LuxPhase.IDLE
+    private var ceilingSinceMs = 0L
+    private var walkingSinceMs = 0L
+    private val luxSamples = ArrayList<Float>(10)
+    private var lastLuxSampleAtMs = 0L
+    private var announceArReady = false
+
+    @Volatile
+    private var latestLuxEstimate: Float? = null
+
+    @Volatile
+    private var latestLuxAtMs = 0L
     private var hasArPose by mutableStateOf(false)
     private var arScaleFactor by mutableFloatStateOf(1f)
     private var isDepthSupported by mutableStateOf(false)
@@ -167,40 +194,6 @@ class MainActivity : ComponentActivity() {
                     },
                     onStartFromEntrance = { startFromEntrance() },
                     onCalibrateCorridorEnd = { calibrateAtCorridorEnd() },
-                    onAddMeasurementPoint = {
-                        val pose = currentPlanPose ?: return@PositioningScreen
-                        val nextId = measurementPoints.size + 1
-                        val targetCp = floorPlan.testCheckpoints.firstOrNull { it.id == nextId }
-                        val errMeters = targetCp?.let {
-                            hypot(pose.x - it.position.x, pose.y - it.position.y)
-                        }
-                        measurementPoints.add(
-                            MeasurementPoint(
-                                id = nextId,
-                                position = Point2D(pose.x, pose.y),
-                                timestampMs = System.currentTimeMillis(),
-                                targetCheckpointId = targetCp?.id,
-                                errorMeters = errMeters,
-                                rawArPose = if (engine == PositioningEngine.ARCORE) latestArPose else null
-                            )
-                        )
-                        sessionLogger?.logEvent(
-                            "POINT",
-                            "id=$nextId;checkpoint=${targetCp?.id ?: ""};" +
-                                "target_x=${targetCp?.position?.x ?: ""};target_y=${targetCp?.position?.y ?: ""};" +
-                                "error_cm=${errMeters?.let { (it * 100f).toInt() } ?: ""}",
-                            Point2D(pose.x, pose.y)
-                        )
-                        if (errMeters != null) {
-                            val allErrors = measurementPoints.mapNotNull { it.errorMeters }
-                            infoBanner = if (allErrors.size >= floorPlan.testCheckpoints.size) {
-                                val avgCm = (allErrors.average() * 100.0).toInt()
-                                "Все ${floorPlan.testCheckpoints.size} точки пройдены! Средняя ошибка: $avgCm см"
-                            } else {
-                                "Точка $nextId (${targetCp.title}): расхождение ${(errMeters * 100f).toInt()} см"
-                            }
-                        }
-                    },
                     onAdjustCameraHeight = { newHeight ->
                         cameraHeightMeters = newHeight
                         voTracker.cameraHeightMeters = newHeight
@@ -209,6 +202,7 @@ class MainActivity : ComponentActivity() {
                         wallCollisionEnabled = !wallCollisionEnabled
                     },
                     onRestart = {
+                        cancelLuxCapture(resumeAr = true)
                         closeSessionLog("restart")
                         isStarted = false
                         coordinateTransform = null
@@ -241,7 +235,7 @@ class MainActivity : ComponentActivity() {
                 startArPose = arPose
                 arTrajectory.clear()
                 arTrajectory.add(arPose)
-                infoBanner = "Пройдите к концу коридора (жми «Конец кор.») и затем по точкам 1–4"
+                infoBanner = "Пройдите к концу коридора и нажмите «Конец кор.»"
                 arScaleFactor = 1f
                 val transform = CoordinateTransform.fromOnePointAndHeading(
                     arPose = arPose,
@@ -259,6 +253,7 @@ class MainActivity : ComponentActivity() {
                 currentPlanPose = mapped
                 trajectory.add(Point2D(mapped.x, mapped.y))
                 doorAnchoring.reset()
+                phoneAttitude.start()
 
                 closeSessionLog("new_start")
                 sessionLogger = SessionLogger.start(this, floorPlan)?.also { logger ->
@@ -560,7 +555,13 @@ class MainActivity : ComponentActivity() {
                 latestArPose = arPose
                 if (!hasArPose) hasArPose = true
                 if (trackingStatus != update.status) trackingStatus = update.status
-                if (trackingHint != update.hintMessage) trackingHint = update.hintMessage
+                if (announceArReady && update.status == TrackingStatus.TRACKING) {
+                    announceArReady = false
+                    scanFeedback.playReady()
+                    trackingHint = null
+                } else if (trackingHint != update.hintMessage) {
+                    trackingHint = update.hintMessage
+                }
 
                 // Если был авто-перезапуск ARCore во время обхода — бесшовно привязываемся к последней хорошей точке
                 val reanchor = pendingReanchorPlanPose
@@ -742,9 +743,169 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun onPhoneAttitude(sample: AttitudeSample) {
+        if (!isStarted || engine != PositioningEngine.ARCORE) return
+
+        val ceiling = sample.cameraUp > PhoneAttitude.UP_ENTER &&
+            sample.gyroRadPerSec < PhoneAttitude.STILL_GYRO
+        if (luxPhase == LuxPhase.IDLE && ceiling && trackingStatus == TrackingStatus.TRACKING && currentPlanPose != null) {
+            if (ceilingSinceMs == 0L) ceilingSinceMs = sample.timeMs
+            if (sample.timeMs - ceilingSinceMs >= PhoneAttitude.STABLE_MS) {
+                ceilingSinceMs = 0L
+                beginLuxCapture()
+            }
+        } else if (!ceiling) {
+            ceilingSinceMs = 0L
+        }
+
+        val walking = sample.cameraUp < PhoneAttitude.UP_EXIT
+        if (luxPhase == LuxPhase.WAIT_WALKING && walking) {
+            if (walkingSinceMs == 0L) walkingSinceMs = sample.timeMs
+            if (sample.timeMs - walkingSinceMs >= PhoneAttitude.WALK_HOLD_MS) {
+                walkingSinceMs = 0L
+                resumeArAfterLux()
+            }
+        } else if (!walking) {
+            walkingSinceMs = 0L
+        }
+    }
+
+    private fun beginLuxCapture() {
+        if (luxPhase != LuxPhase.IDLE || currentPlanPose == null) return
+        luxPhase = LuxPhase.CAPTURE
+        luxSamples.clear()
+        lastLuxSampleAtMs = 0L
+        latestLuxEstimate = null
+        latestLuxAtMs = 0L
+        trackingStatus = TrackingStatus.PAUSED
+        trackingHint = "Ширик вверх: пауза AR"
+        sessionLogger?.logEvent(
+            "LUX_PAUSE",
+            "",
+            currentPlanPose?.let { Point2D(it.x, it.y) }
+        )
+
+        glSurfaceView?.onPause()
+        try {
+            arSession?.pause()
+        } catch (_: Throwable) {
+        }
+        openLuxCamera()
+
+        luxHandler.postDelayed({
+            if (luxPhase != LuxPhase.CAPTURE) return@postDelayed
+            scanFeedback.play(1)
+            trackingHint = "Замер освещённости"
+            repeat(10) { index ->
+                luxHandler.postDelayed({ takeLuxSample() }, index * 200L)
+            }
+            luxHandler.postDelayed({ finishLuxCapture() }, 2000L)
+        }, 1000L)
+    }
+
+    private fun openLuxCamera() {
+        cameraController?.stop()
+        val controller = UltrawideCameraController(
+            context = this,
+            onCameraSelected = { info ->
+                runOnUiThread { cameraLensLabel = info.label }
+            },
+            onLumaFrame = { _, _ -> },
+            onError = { err ->
+                runOnUiThread {
+                    if (luxPhase == LuxPhase.CAPTURE) trackingHint = err
+                }
+            },
+            onBrightness = { mean, exposureNs, iso ->
+                val lux = LuxEstimator.estimate(mean, exposureNs, iso) ?: return@UltrawideCameraController
+                latestLuxEstimate = lux
+                latestLuxAtMs = SystemClock.elapsedRealtime()
+            }
+        )
+        cameraController = controller
+        if (hasCameraPermission) controller.start()
+    }
+
+    private fun takeLuxSample() {
+        if (luxPhase != LuxPhase.CAPTURE) return
+        val at = latestLuxAtMs
+        val lux = latestLuxEstimate
+        if (lux == null || at <= lastLuxSampleAtMs) return
+        lastLuxSampleAtMs = at
+        luxSamples.add(lux)
+    }
+
+    private fun finishLuxCapture() {
+        if (luxPhase != LuxPhase.CAPTURE) return
+        scanFeedback.play(2)
+        val pose = currentPlanPose
+        val avg = LuxEstimator.average(luxSamples)
+        if (avg != null && pose != null) {
+            val point = Point2D(pose.x, pose.y)
+            measurementPoints.add(
+                MeasurementPoint(
+                    id = measurementPoints.size + 1,
+                    position = point,
+                    timestampMs = System.currentTimeMillis(),
+                    lux = avg,
+                    rawArPose = latestArPose
+                )
+            )
+            infoBanner = "Замер: ${avg.toInt()} лк"
+            sessionLogger?.logEvent(
+                "LUX",
+                String.format(
+                    java.util.Locale.US,
+                    "lux=%.1f;n=%d",
+                    avg,
+                    luxSamples.size
+                ),
+                point
+            )
+        } else {
+            infoBanner = "Замер не получился"
+            sessionLogger?.logEvent("LUX", "lux=none;n=${luxSamples.size}")
+        }
+        trackingHint = "Верните телефон перед собой"
+        luxPhase = LuxPhase.WAIT_WALKING
+        walkingSinceMs = 0L
+        cameraController?.stop()
+        cameraController = null
+    }
+
+    private fun resumeArAfterLux() {
+        if (luxPhase != LuxPhase.WAIT_WALKING) return
+        luxPhase = LuxPhase.IDLE
+        announceArReady = true
+        trackingStatus = TrackingStatus.INITIALIZING
+        trackingHint = "ARCore запускается"
+        resumePositioning()
+    }
+
+    private fun cancelLuxCapture(resumeAr: Boolean) {
+        luxHandler.removeCallbacksAndMessages(null)
+        val busy = luxPhase != LuxPhase.IDLE
+        luxPhase = LuxPhase.IDLE
+        announceArReady = false
+        ceilingSinceMs = 0L
+        walkingSinceMs = 0L
+        latestLuxEstimate = null
+        if (!busy) return
+        cameraController?.stop()
+        cameraController = null
+        if (resumeAr && engine == PositioningEngine.ARCORE) {
+            trackingHint = null
+            resumePositioning()
+        }
+    }
+
     override fun onResume() {
         super.onResume()
         cameraResumeAttempts = 0
+        if (isStarted && engine == PositioningEngine.ARCORE) {
+            phoneAttitude.start()
+        }
+        if (luxPhase != LuxPhase.IDLE) return
         resumePositioning()
     }
 
@@ -832,6 +993,12 @@ class MainActivity : ComponentActivity() {
 
     override fun onPause() {
         super.onPause()
+        luxHandler.removeCallbacksAndMessages(null)
+        if (luxPhase == LuxPhase.CAPTURE) {
+            luxPhase = LuxPhase.WAIT_WALKING
+            trackingHint = "Верните телефон перед собой"
+        }
+        phoneAttitude.stop()
         cameraController?.stop()
         pdrTracker?.stop()
         glSurfaceView?.onPause()
@@ -844,6 +1011,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        luxHandler.removeCallbacksAndMessages(null)
+        phoneAttitude.stop()
+        scanFeedback.release()
         closeSessionLog("destroy")
         cameraController?.stop()
         pdrTracker?.stop()

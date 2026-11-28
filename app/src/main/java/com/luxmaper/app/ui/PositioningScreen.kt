@@ -74,7 +74,6 @@ fun PositioningScreen(
     onRequestPermission: () -> Unit,
     onStartFromEntrance: () -> Unit,
     onCalibrateCorridorEnd: () -> Unit,
-    onAddMeasurementPoint: () -> Unit,
     onAdjustCameraHeight: (Float) -> Unit,
     onToggleWallCollision: () -> Unit,
     onRestart: () -> Unit
@@ -245,26 +244,6 @@ fun PositioningScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Button(
-                            onClick = onAddMeasurementPoint,
-                            enabled = currentPlanPose != null,
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFF97316)),
-                            contentPadding = PaddingValues(horizontal = 10.dp),
-                            modifier = Modifier
-                                .weight(1.35f)
-                                .height(48.dp)
-                        ) {
-                            val nextCp = floorPlan.testCheckpoints.firstOrNull { cp ->
-                                measurementPoints.none { it.targetCheckpointId == cp.id }
-                            }
-                            val btnLabel = if (nextCp != null) {
-                                "Я в точке ${nextCp.id}"
-                            } else {
-                                "Точка (${measurementPoints.size})"
-                            }
-                            Text(btnLabel, fontSize = 13.sp, maxLines = 1)
-                        }
-
                         if (engine == PositioningEngine.ARCORE || engine == PositioningEngine.SENSORS_PDR) {
                             OutlinedButton(
                                 onClick = onCalibrateCorridorEnd,

@@ -187,14 +187,6 @@ object SampleFloorPlans {
             DimensionLabel(Point2D(4.80f, 7.60f), Point2D(6.40f, 7.60f), "1.60 м", 0.30f)
         )
 
-        // Точки на внутренних гранях стен, по середине стены
-        val testCheckpoints = listOf(
-            RouteCheckpoint(1, Point2D(0.10f, 1.50f), "К1 левая стена"),
-            RouteCheckpoint(2, Point2D(10.50f, 1.50f), "К2 правая стена"),
-            RouteCheckpoint(3, Point2D(0.10f, 4.75f), "К3 левая стена"),
-            RouteCheckpoint(4, Point2D(0.80f, 8.00f), "К4 левая стена")
-        )
-
         return FloorPlan(
             id = "user_sketch_v2",
             name = "План этажа (по чертежу)",
@@ -208,8 +200,7 @@ object SampleFloorPlans {
             suggestedStartPoint = Point2D(5.60f, 6.90f),
             suggestedStartHeadingDeg = 0f,
             // Центр коридора (X=5.70) напротив центров дверей Комнат 1 и 2
-            alignmentPoint = Point2D(5.70f, 2.30f),
-            testCheckpoints = testCheckpoints
+            alignmentPoint = Point2D(5.70f, 2.30f)
         )
     }
 }
