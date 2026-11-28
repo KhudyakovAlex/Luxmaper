@@ -19,7 +19,9 @@ import android.util.Size
 import android.view.Surface
 import android.view.TextureView
 import com.luxmaper.app.positioning.CameraIntrinsics
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
+import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 import kotlin.math.atan
 
@@ -63,7 +65,19 @@ class UltrawideCameraController(
     private var selectedInfo: SelectedCameraInfo? = null
     private var activeIntrinsics: CameraIntrinsics? = null
 
+    @Volatile
     private var isStarted = false
+
+    @Volatile
+    private var openInFlight = false
+
+    /** Камера уже попросила close(), ждём onClosed, чтобы отдать её ARCore. */
+    @Volatile
+    private var awaitingCallbackClose = false
+
+    @Volatile
+    private var releaseLatch: CountDownLatch? = null
+
     private val targetWidth = 160
     private val targetHeight = 120
     private val lumaBuffer = ByteArray(targetWidth * targetHeight)
@@ -104,27 +118,67 @@ class UltrawideCameraController(
         openCurrentCandidate()
     }
 
+    /**
+     * Закрывает камеру и ждёт onClosed (до 1.2 с).
+     * После возврата объектив можно сразу открывать в ARCore.
+     */
     fun stop() {
+        val handler = backgroundHandler
+        if (!isStarted && cameraDevice == null && !openInFlight && !awaitingCallbackClose && handler == null) {
+            return
+        }
         isStarted = false
-        try {
-            captureSession?.close()
-        } catch (_: Throwable) {
+        val latch = CountDownLatch(1)
+        releaseLatch = latch
+
+        val release = Runnable {
+            try {
+                captureSession?.close()
+            } catch (_: Throwable) {
+            }
+            captureSession = null
+            try {
+                imageReader?.close()
+            } catch (_: Throwable) {
+            }
+            imageReader = null
+
+            val device = cameraDevice
+            if (device != null) {
+                awaitingCallbackClose = true
+                cameraDevice = null
+                try {
+                    device.close()
+                } catch (_: Throwable) {
+                    awaitingCallbackClose = false
+                    signalReleased()
+                }
+            } else if (!openInFlight && !awaitingCallbackClose) {
+                signalReleased()
+            }
         }
-        captureSession = null
+
+        if (handler != null) {
+            handler.post(release)
+        } else {
+            release.run()
+        }
 
         try {
-            cameraDevice?.close()
-        } catch (_: Throwable) {
+            latch.await(1200, TimeUnit.MILLISECONDS)
+        } catch (_: InterruptedException) {
         }
-        cameraDevice = null
-
-        try {
-            imageReader?.close()
-        } catch (_: Throwable) {
-        }
-        imageReader = null
-
+        releaseLatch = null
         stopBackgroundThread()
+        cameraDevice = null
+        captureSession = null
+        imageReader = null
+        awaitingCallbackClose = false
+        openInFlight = false
+    }
+
+    private fun signalReleased() {
+        releaseLatch?.countDown()
     }
 
     private fun buildUltrawideCandidates(): List<SelectedCameraInfo> {
@@ -240,11 +294,14 @@ class UltrawideCameraController(
         onCameraSelected(info)
 
         try {
+            openInFlight = true
             cameraManager.openCamera(
                 info.openCameraId,
                 object : CameraDevice.StateCallback() {
                     override fun onOpened(device: CameraDevice) {
+                        openInFlight = false
                         if (!isStarted) {
+                            awaitingCallbackClose = true
                             device.close()
                             return
                         }
@@ -253,19 +310,35 @@ class UltrawideCameraController(
                     }
 
                     override fun onDisconnected(device: CameraDevice) {
+                        openInFlight = false
+                        if (cameraDevice == device) cameraDevice = null
+                        awaitingCallbackClose = true
                         device.close()
-                        cameraDevice = null
                     }
 
                     override fun onError(device: CameraDevice, error: Int) {
+                        openInFlight = false
+                        if (cameraDevice == device) cameraDevice = null
+                        awaitingCallbackClose = true
                         device.close()
-                        cameraDevice = null
+                        if (!isStarted) return
                         tryNextCandidate("Камера #${info.openCameraId} недоступна (код $error)")
+                    }
+
+                    override fun onClosed(device: CameraDevice) {
+                        if (cameraDevice == device) cameraDevice = null
+                        awaitingCallbackClose = false
+                        if (!isStarted) signalReleased()
                     }
                 },
                 handler
             )
         } catch (e: Exception) {
+            openInFlight = false
+            if (!isStarted) {
+                signalReleased()
+                return
+            }
             tryNextCandidate("Камера #${info.openCameraId}: ${e.message}")
         }
     }

@@ -74,7 +74,6 @@ fun PositioningScreen(
     onRequestPermission: () -> Unit,
     onStartFromEntrance: () -> Unit,
     onCalibrateCorridorEnd: () -> Unit,
-    onSelectEngine: (PositioningEngine) -> Unit,
     onAddMeasurementPoint: () -> Unit,
     onAdjustCameraHeight: (Float) -> Unit,
     onToggleWallCollision: () -> Unit,
@@ -114,36 +113,20 @@ fun PositioningScreen(
                 modifier = Modifier.fillMaxSize()
             )
 
-            // Мини-окно живой камеры (ARCore или ширик Camera2)
+            // ARCore нужен живой GLSurfaceView, иначе нет кадров трекинга. Картинку не показываем.
+            if (engine == PositioningEngine.ARCORE && hasCameraPermission && arSurfaceView != null) {
+                AndroidView(
+                    factory = { arSurfaceView },
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .size(1.dp)
+                )
+            }
+
             val previewWidth = if (expandCameraPreview) 180.dp else 104.dp
             val previewHeight = if (expandCameraPreview) 240.dp else 138.dp
 
-            if (engine == PositioningEngine.ARCORE && hasCameraPermission && arSurfaceView != null) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(12.dp)
-                        .size(width = previewWidth, height = previewHeight)
-                        .border(2.dp, Color(0xFF0F172A))
-                        .clickable { expandCameraPreview = !expandCameraPreview }
-                ) {
-                    AndroidView(
-                        factory = { arSurfaceView },
-                        modifier = Modifier.fillMaxSize()
-                    )
-                    Text(
-                        text = "AR",
-                        color = Color.White,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .padding(4.dp)
-                            .background(Color.Black.copy(alpha = 0.65f), RoundedCornerShape(4.dp))
-                            .padding(horizontal = 4.dp, vertical = 1.dp)
-                    )
-                }
-            } else if (engine == PositioningEngine.CAMERA_VIO && hasCameraPermission && cameraPreviewView != null) {
+            if (engine == PositioningEngine.CAMERA_VIO && hasCameraPermission && cameraPreviewView != null) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
@@ -217,71 +200,16 @@ fun PositioningScreen(
                         .fillMaxWidth()
                         .padding(16.dp)
                 ) {
-                    Text(
-                        text = "Старт от входной двери",
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 15.sp,
-                        color = Color(0xFF0F172A)
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = when (engine) {
-                            PositioningEngine.ARCORE -> "Прижмитесь спиной к входной двери, держите телефон в 60 см перед собой прямо по коридору и жмите «Старт»."
-                            PositioningEngine.SENSORS_PDR -> "Шагомер + гироскоп (работает даже в темноте). Встаньте у входной двери (60 см) лицом в коридор и жмите «Старт»."
-                            PositioningEngine.CAMERA_VIO -> "Прижмитесь спиной к входной двери, держите телефон в 60 см перед собой чуть с наклоном к полу (чтобы ширик видел пол) и жмите «Старт»."
-                        },
-                        fontSize = 12.5.sp,
-                        color = Color(0xFF475569)
-                    )
-
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        val modes = listOf(
-                            PositioningEngine.ARCORE to "ARCore",
-                            PositioningEngine.SENSORS_PDR to "Шаги+Гиро",
-                            PositioningEngine.CAMERA_VIO to "Ширик VIO"
-                        )
-                        modes.forEach { (mode, label) ->
-                            val selected = engine == mode
-                            if (selected) {
-                                Button(
-                                    onClick = { onSelectEngine(mode) },
-                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
-                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0F172A)),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(34.dp)
-                                ) {
-                                    Text(label, fontSize = 11.5.sp, maxLines = 1)
-                                }
-                            } else {
-                                OutlinedButton(
-                                    onClick = { onSelectEngine(mode) },
-                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(34.dp)
-                                ) {
-                                    Text(label, fontSize = 11.5.sp, maxLines = 1)
-                                }
-                            }
-                        }
-                    }
-
                     if (engine == PositioningEngine.CAMERA_VIO) {
-                        Spacer(modifier = Modifier.height(8.dp))
                         CameraHeightRow(
                             cameraHeightMeters = cameraHeightMeters,
                             wallCollisionEnabled = wallCollisionEnabled,
                             onAdjustCameraHeight = onAdjustCameraHeight,
                             onToggleWallCollision = onToggleWallCollision
                         )
+                        Spacer(modifier = Modifier.height(12.dp))
                     }
 
-                    Spacer(modifier = Modifier.height(12.dp))
                     Button(
                         onClick = onStartFromEntrance,
                         enabled = isReadyToStart,

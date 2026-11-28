@@ -16,8 +16,10 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
 import com.google.ar.core.ArCoreApk
 import com.google.ar.core.Session
+import com.google.ar.core.exceptions.CameraNotAvailableException
 import com.google.ar.core.exceptions.UnavailableApkTooOldException
 import com.google.ar.core.exceptions.UnavailableArcoreNotInstalledException
 import com.google.ar.core.exceptions.UnavailableDeviceNotCompatibleException
@@ -83,6 +85,8 @@ class MainActivity : ComponentActivity() {
 
     @Volatile
     private var sessionLogger: SessionLogger? = null
+
+    private var cameraResumeAttempts = 0
     private var hasArPose by mutableStateOf(false)
     private var arScaleFactor by mutableFloatStateOf(1f)
     private var isDepthSupported by mutableStateOf(false)
@@ -163,7 +167,6 @@ class MainActivity : ComponentActivity() {
                     },
                     onStartFromEntrance = { startFromEntrance() },
                     onCalibrateCorridorEnd = { calibrateAtCorridorEnd() },
-                    onSelectEngine = { newEngine -> selectEngine(newEngine) },
                     onAddMeasurementPoint = {
                         val pose = currentPlanPose ?: return@PositioningScreen
                         val nextId = measurementPoints.size + 1
@@ -741,7 +744,26 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        cameraResumeAttempts = 0
         resumePositioning()
+    }
+
+    private fun scheduleCameraResumeRetry() {
+        if (cameraResumeAttempts >= 3) {
+            trackingStatus = TrackingStatus.UNAVAILABLE
+            trackingHint = "Камера недоступна"
+            return
+        }
+        cameraResumeAttempts++
+        trackingStatus = TrackingStatus.INITIALIZING
+        trackingHint = "Камера ещё занята, повтор ARCore..."
+        window.decorView.postDelayed({
+            if (!isFinishing && !isDestroyed &&
+                lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+            ) {
+                resumePositioning()
+            }
+        }, 400L)
     }
 
     private fun resumePositioning() {
@@ -786,6 +808,8 @@ class MainActivity : ComponentActivity() {
 
             arSession?.resume()
             glSurfaceView?.onResume()
+        } catch (_: CameraNotAvailableException) {
+            scheduleCameraResumeRetry()
         } catch (_: UnavailableDeviceNotCompatibleException) {
             switchToCameraVio("ARCore не поддерживается — включён тыльный ширик + гироскоп")
         } catch (_: UnavailableArcoreNotInstalledException) {
