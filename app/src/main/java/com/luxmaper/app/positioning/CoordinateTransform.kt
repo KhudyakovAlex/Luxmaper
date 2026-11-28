@@ -137,6 +137,25 @@ data class CoordinateTransform(
             return atan2(forwardX, -forwardZ)
         }
 
+        /**
+         * Безгимбальный азимут в горизонтальной плоскости ARCore (X, Z) по displayOrientedPose:
+         * вектор device(+Y − Z) стабилен и при вертикальном телефоне, и при наклоне к полу.
+         */
+        fun headingFromCameraAxes(
+            yAxisX: Float,
+            yAxisZ: Float,
+            zAxisX: Float,
+            zAxisZ: Float
+        ): Float {
+            val forwardX = yAxisX - zAxisX
+            val forwardZ = yAxisZ - zAxisZ
+            return if (forwardX * forwardX + forwardZ * forwardZ > 1e-6f) {
+                atan2(forwardX, -forwardZ)
+            } else {
+                headingFromCameraZAxis(zAxisX, zAxisZ)
+            }
+        }
+
         fun normalizeAngleRad(angle: Float): Float {
             var a = angle
             val twoPi = (2.0 * PI).toFloat()

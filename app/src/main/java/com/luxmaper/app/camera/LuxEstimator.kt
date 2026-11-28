@@ -8,7 +8,7 @@ package com.luxmaper.app.camera
  */
 object LuxEstimator {
 
-    const val CALIBRATION = 2500f
+    const val CALIBRATION = 500f
 
     fun estimate(meanLuma: Float, exposureNs: Long, iso: Int): Float? {
         if (exposureNs <= 0L || iso <= 0) return null

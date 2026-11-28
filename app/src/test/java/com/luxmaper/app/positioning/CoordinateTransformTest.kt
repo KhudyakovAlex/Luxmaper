@@ -49,4 +49,18 @@ class CoordinateTransformTest {
         assertEquals(6.4f, mapped.x, 0.001f)
         assertEquals(3.8f, mapped.y, 0.001f)
     }
+
+    @Test
+    fun headingFromCameraAxes_consistentWhenFlatOrVertical() {
+        // Вертикально, смотрим вдоль -Z: yAxis=(0,1,0), zAxis=(0,0,1) -> 0°
+        assertEquals(0f, CoordinateTransform.headingFromCameraAxes(0f, 0f, 0f, 1f), 0.001f)
+        // Горизонтально экраном вверх, верх экрана вдоль -Z: yAxis=(0,0,-1), zAxis=(0,1,0) -> 0°
+        assertEquals(0f, CoordinateTransform.headingFromCameraAxes(0f, -1f, 0f, 0f), 0.001f)
+        // Горизонтально экраном вверх, поворот на 90° вправо (+X): yAxis=(1,0,0), zAxis=(0,1,0) -> +pi/2
+        assertEquals(
+            (PI / 2.0).toFloat(),
+            CoordinateTransform.headingFromCameraAxes(1f, 0f, 0f, 0f),
+            0.001f
+        )
+    }
 }

@@ -6,11 +6,13 @@ import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.os.SystemClock
+import kotlin.math.atan2
 import kotlin.math.sqrt
 
 data class AttitudeSample(
     val cameraUp: Float,
     val gyroRadPerSec: Float,
+    val headingRad: Float,
     val timeMs: Long
 )
 
@@ -69,6 +71,7 @@ class PhoneAttitude(
                     AttitudeSample(
                         cameraUp = cameraUpComponent(rotationMatrix),
                         gyroRadPerSec = gyroRadPerSec,
+                        headingRad = headingRad(rotationMatrix),
                         timeMs = now
                     )
                 )
@@ -87,5 +90,15 @@ class PhoneAttitude(
 
         /** Доля мировой вертикали у оси взгляда тыльной камеры (device −Z). */
         fun cameraUpComponent(rotationMatrix: FloatArray): Float = -rotationMatrix[8]
+
+        /**
+         * Безгимбальный азимут (рад, по часовой от +Y мира) по вектору device(+Y − Z).
+         * Совпадает по знаку и смыслу с CoordinateTransform.headingFromCameraAxes.
+         */
+        fun headingRad(rotationMatrix: FloatArray): Float {
+            val fwdX = rotationMatrix[1] - rotationMatrix[2]
+            val fwdY = rotationMatrix[4] - rotationMatrix[5]
+            return if (fwdX * fwdX + fwdY * fwdY > 1e-6f) atan2(fwdX, fwdY) else 0f
+        }
     }
 }

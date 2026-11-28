@@ -151,9 +151,13 @@ class ArCoreSessionRenderer(
             val camera = frame.camera
             when (camera.trackingState) {
                 TrackingState.TRACKING -> {
-                    val pose = camera.pose
+                    val pose = camera.displayOrientedPose
+                    val yAxis = pose.yAxis
                     val zAxis = pose.zAxis
-                    val heading = CoordinateTransform.headingFromCameraZAxis(zAxis[0], zAxis[2])
+                    val heading = CoordinateTransform.headingFromCameraAxes(
+                        yAxis[0], yAxis[2],
+                        zAxis[0], zAxis[2]
+                    )
                     val centerDepth = if (depthSupported) readCenterDepthMeters(frame) else null
                     val arPose = ArPose2D(
                         x = pose.tx(),

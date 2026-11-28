@@ -108,6 +108,15 @@ class MainActivity : ComponentActivity() {
     private val luxSamples = ArrayList<Float>(10)
     private var lastLuxSampleAtMs = 0L
     private var announceArReady = false
+    private var latestCameraUp = 0f
+    private var latestGyroRadPerSec = 0f
+    private var latestGyroHeadingRad = 0f
+    private var hasGyroAttitude = false
+    private var gyroToPlanOffsetRad: Float? = null
+    private var pausedPlanPoint: Point2D? = null
+    private var pausedGyroOffsetRad: Float? = null
+    private var pendingLuxResumePoint: Point2D? = null
+    private var pendingLuxResumeGyroOffsetRad: Float? = null
 
     @Volatile
     private var latestLuxEstimate: Float? = null
@@ -211,6 +220,11 @@ class MainActivity : ComponentActivity() {
                         arTrajectory.clear()
                         infoBanner = null
                         pendingReanchorPlanPose = null
+                        gyroToPlanOffsetRad = null
+                        pausedPlanPoint = null
+                        pausedGyroOffsetRad = null
+                        pendingLuxResumePoint = null
+                        pendingLuxResumeGyroOffsetRad = null
                         lastValidArPose = null
                         lastValidArTimeMs = 0L
                         consecutiveDivergedFrames = 0
@@ -253,6 +267,11 @@ class MainActivity : ComponentActivity() {
                 currentPlanPose = mapped
                 trajectory.add(Point2D(mapped.x, mapped.y))
                 doorAnchoring.reset()
+                gyroToPlanOffsetRad = null
+                pausedPlanPoint = null
+                pausedGyroOffsetRad = null
+                pendingLuxResumePoint = null
+                pendingLuxResumeGyroOffsetRad = null
                 phoneAttitude.start()
 
                 closeSessionLog("new_start")
@@ -453,6 +472,7 @@ class MainActivity : ComponentActivity() {
         }
 
         doorAnchoring.reset()
+        gyroToPlanOffsetRad = null
 
         infoBanner = String.format(
             java.util.Locale.US,
@@ -540,7 +560,8 @@ class MainActivity : ComponentActivity() {
                     if (stepMeters > maxAllowedStep) {
                         // Если ARCore после паузы перепрыгнул в другую точку — перепривязываемся, не убивая сессию
                         if (isStarted && currentPlanPose != null) {
-                            reanchorAt(arPose, currentPlanPose!!, "OUTLIER_JUMP")
+                            val gyroHdg = currentGyroPlanHeading() ?: currentPlanPose!!.headingRad
+                            reanchorAt(arPose, currentPlanPose!!.copy(headingRad = gyroHdg), "OUTLIER_JUMP")
                         }
                         lastValidArPose = arPose
                         lastValidArTimeMs = now
@@ -555,6 +576,27 @@ class MainActivity : ComponentActivity() {
                 latestArPose = arPose
                 if (!hasArPose) hasArPose = true
                 if (trackingStatus != update.status) trackingStatus = update.status
+
+                // Возврат в новую AR-сессию после замера люкса: привязываем к точке замера и углу от гироскопа
+                val luxResumePoint = pendingLuxResumePoint
+                if (isStarted && luxResumePoint != null) {
+                    val expectedHeading = if (hasGyroAttitude && pendingLuxResumeGyroOffsetRad != null) {
+                        CoordinateTransform.normalizeAngleRad(
+                            latestGyroHeadingRad + pendingLuxResumeGyroOffsetRad!!
+                        )
+                    } else {
+                        currentPlanPose?.headingRad ?: 0f
+                    }
+                    reanchorAt(
+                        arPose = arPose,
+                        planPose = PlanPose2D(luxResumePoint.x, luxResumePoint.y, expectedHeading),
+                        reason = "LUX_RESUME"
+                    )
+                    pendingLuxResumePoint = null
+                    pendingLuxResumeGyroOffsetRad = null
+                    startArPose = null
+                }
+
                 if (announceArReady && update.status == TrackingStatus.TRACKING) {
                     announceArReady = false
                     scanFeedback.playReady()
@@ -566,7 +608,8 @@ class MainActivity : ComponentActivity() {
                 // Если был авто-перезапуск ARCore во время обхода — бесшовно привязываемся к последней хорошей точке
                 val reanchor = pendingReanchorPlanPose
                 if (isStarted && reanchor != null) {
-                    reanchorAt(arPose, reanchor, "REANCHOR")
+                    val gyroHdg = currentGyroPlanHeading() ?: reanchor.headingRad
+                    reanchorAt(arPose, reanchor.copy(headingRad = gyroHdg), "REANCHOR")
                     pendingReanchorPlanPose = null
                     trackingHint = null
                 }
@@ -600,6 +643,24 @@ class MainActivity : ComponentActivity() {
                     }
                     val mapped = transform!!.arToPlan(arPose)
                     currentPlanPose = mapped
+                    // Синхронизируем гироскоп с планом только при спокойном телефоне в положении обхода,
+                    // иначе латентность между кадром ARCore и гироскопом при взмахе рукой даёт сдвиг 15–25°
+                    if (luxPhase == LuxPhase.IDLE &&
+                        hasGyroAttitude &&
+                        latestCameraUp < 0.20f &&
+                        latestGyroRadPerSec < 0.25f
+                    ) {
+                        val measured = CoordinateTransform.normalizeAngleRad(
+                            mapped.headingRad - latestGyroHeadingRad
+                        )
+                        val prev = gyroToPlanOffsetRad
+                        gyroToPlanOffsetRad = if (prev == null) {
+                            measured
+                        } else {
+                            val diff = CoordinateTransform.normalizeAngleRad(measured - prev)
+                            CoordinateTransform.normalizeAngleRad(prev + diff * 0.08f)
+                        }
+                    }
                     sessionLogger?.logPose(arPose, mapped)
                     val lastRaw = arTrajectory.lastOrNull()
                     if (lastRaw == null || hypot(arPose.x - lastRaw.x, arPose.z - lastRaw.z) >= 0.06f) {
@@ -743,7 +804,18 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun currentGyroPlanHeading(): Float? {
+        val offset = gyroToPlanOffsetRad ?: return null
+        if (!hasGyroAttitude) return null
+        return CoordinateTransform.normalizeAngleRad(latestGyroHeadingRad + offset)
+    }
+
     private fun onPhoneAttitude(sample: AttitudeSample) {
+        latestCameraUp = sample.cameraUp
+        latestGyroRadPerSec = sample.gyroRadPerSec
+        latestGyroHeadingRad = sample.headingRad
+        hasGyroAttitude = true
+
         if (!isStarted || engine != PositioningEngine.ARCORE) return
 
         val ceiling = sample.cameraUp > PhoneAttitude.UP_ENTER &&
@@ -758,7 +830,8 @@ class MainActivity : ComponentActivity() {
             ceilingSinceMs = 0L
         }
 
-        val walking = sample.cameraUp < PhoneAttitude.UP_EXIT
+        val walking = sample.cameraUp < PhoneAttitude.UP_EXIT &&
+            sample.gyroRadPerSec < 0.8f
         if (luxPhase == LuxPhase.WAIT_WALKING && walking) {
             if (walkingSinceMs == 0L) walkingSinceMs = sample.timeMs
             if (sample.timeMs - walkingSinceMs >= PhoneAttitude.WALK_HOLD_MS) {
@@ -771,8 +844,11 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun beginLuxCapture() {
-        if (luxPhase != LuxPhase.IDLE || currentPlanPose == null) return
+        val pose = currentPlanPose
+        if (luxPhase != LuxPhase.IDLE || pose == null) return
         luxPhase = LuxPhase.CAPTURE
+        pausedPlanPoint = Point2D(pose.x, pose.y)
+        pausedGyroOffsetRad = gyroToPlanOffsetRad
         luxSamples.clear()
         lastLuxSampleAtMs = 0L
         latestLuxEstimate = null
@@ -782,14 +858,22 @@ class MainActivity : ComponentActivity() {
         sessionLogger?.logEvent(
             "LUX_PAUSE",
             "",
-            currentPlanPose?.let { Point2D(it.x, it.y) }
+            pausedPlanPoint
         )
 
         glSurfaceView?.onPause()
+        arRenderer?.detachSession()
         try {
             arSession?.pause()
         } catch (_: Throwable) {
         }
+        try {
+            arSession?.close()
+        } catch (_: Throwable) {
+        }
+        arSession = null
+        lastValidArPose = null
+        lastValidArTimeMs = 0L
         openLuxCamera()
 
         luxHandler.postDelayed({
@@ -876,7 +960,15 @@ class MainActivity : ComponentActivity() {
     private fun resumeArAfterLux() {
         if (luxPhase != LuxPhase.WAIT_WALKING) return
         luxPhase = LuxPhase.IDLE
+        cameraResumeAttempts = 0
+        pendingLuxResumePoint = pausedPlanPoint
+        pendingLuxResumeGyroOffsetRad = pausedGyroOffsetRad
+        pausedPlanPoint = null
+        pausedGyroOffsetRad = null
+        lastValidArPose = null
+        lastValidArTimeMs = 0L
         announceArReady = true
+        scanFeedback.startArWaiting()
         trackingStatus = TrackingStatus.INITIALIZING
         trackingHint = "ARCore запускается"
         resumePositioning()
@@ -884,12 +976,18 @@ class MainActivity : ComponentActivity() {
 
     private fun cancelLuxCapture(resumeAr: Boolean) {
         luxHandler.removeCallbacksAndMessages(null)
+        scanFeedback.stopArWaiting()
         val busy = luxPhase != LuxPhase.IDLE
         luxPhase = LuxPhase.IDLE
+        cameraResumeAttempts = 0
         announceArReady = false
         ceilingSinceMs = 0L
         walkingSinceMs = 0L
         latestLuxEstimate = null
+        pausedPlanPoint = null
+        pausedGyroOffsetRad = null
+        pendingLuxResumePoint = null
+        pendingLuxResumeGyroOffsetRad = null
         if (!busy) return
         cameraController?.stop()
         cameraController = null
@@ -911,6 +1009,7 @@ class MainActivity : ComponentActivity() {
 
     private fun scheduleCameraResumeRetry() {
         if (cameraResumeAttempts >= 3) {
+            scanFeedback.stopArWaiting()
             trackingStatus = TrackingStatus.UNAVAILABLE
             trackingHint = "Камера недоступна"
             return
@@ -986,6 +1085,7 @@ class MainActivity : ComponentActivity() {
             trackingStatus = TrackingStatus.UNAVAILABLE
             trackingHint = "Требуется обновить ARCore SDK в приложении"
         } catch (e: Exception) {
+            scanFeedback.stopArWaiting()
             trackingStatus = TrackingStatus.UNAVAILABLE
             trackingHint = "Ошибка ARCore: ${e.javaClass.simpleName}: ${e.message}"
         }
@@ -994,6 +1094,7 @@ class MainActivity : ComponentActivity() {
     override fun onPause() {
         super.onPause()
         luxHandler.removeCallbacksAndMessages(null)
+        scanFeedback.stopArWaiting()
         if (luxPhase == LuxPhase.CAPTURE) {
             luxPhase = LuxPhase.WAIT_WALKING
             trackingHint = "Верните телефон перед собой"

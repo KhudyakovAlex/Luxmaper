@@ -5,26 +5,44 @@ import android.graphics.Typeface
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.luxmaper.app.model.FloorPlan
 import com.luxmaper.app.model.MeasurementPoint
 import com.luxmaper.app.model.PlanPose2D
@@ -89,6 +107,11 @@ fun FloorPlanCanvas(
         }
     }
 
+    val luxPointsKey = measurementPoints.map { Triple(it.id, it.position, it.lux) }
+    val roomHeatmaps = remember(floorPlan, luxPointsKey) {
+        buildRoomHeatmaps(floorPlan, measurementPoints)
+    }
+
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -114,7 +137,7 @@ fun FloorPlanCanvas(
             // 1. Метровая сетка
             drawMetricGrid(floorPlan, scale, originX, originY)
 
-            // 2. Заливка комнат
+            // 2. Заливка комнат и тепловая карта освещённости внутри каждой комнаты
             floorPlan.rooms.forEachIndexed { index, room ->
                 val fillColor = if (room.name == "Коридор") {
                     Color(0xFFE2E8F0).copy(alpha = 0.55f)
@@ -134,7 +157,24 @@ fun FloorPlanCanvas(
                     }
                     close()
                 }
-                drawPath(path = path, color = fillColor)
+                val heatmap = roomHeatmaps[index]
+                if (heatmap != null) {
+                    drawPath(path = path, color = Color.White.copy(alpha = 0.85f))
+                    val topLeft = toScreen(Point2D(heatmap.minX, heatmap.minY))
+                    val bottomRight = toScreen(Point2D(heatmap.maxX, heatmap.maxY))
+                    val dstW = (bottomRight.x - topLeft.x).roundToInt().coerceAtLeast(1)
+                    val dstH = (bottomRight.y - topLeft.y).roundToInt().coerceAtLeast(1)
+                    clipPath(path) {
+                        drawImage(
+                            image = heatmap.image,
+                            dstOffset = IntOffset(topLeft.x.roundToInt(), topLeft.y.roundToInt()),
+                            dstSize = IntSize(dstW, dstH),
+                            filterQuality = FilterQuality.Medium
+                        )
+                    }
+                } else {
+                    drawPath(path = path, color = fillColor)
+                }
             }
 
             // 3. Дверные проёмы
@@ -250,54 +290,20 @@ fun FloorPlanCanvas(
                 )
             }
 
-            // 8. Зафиксированные точки замера и вектор расхождения до целевой точки
-            pointBadgePaint.textSize = (scale * 0.24f).coerceIn(20f, 32f)
+            // 8. Места замеров (компактные точки, чтобы не перекрывать тепловую карту)
             measurementPoints.forEach { mp ->
                 val center = toScreen(mp.position)
-                val targetCp = mp.targetCheckpointId?.let { id ->
-                    floorPlan.testCheckpoints.firstOrNull { it.id == id }
-                }
-                if (targetCp != null) {
-                    drawLine(
-                        color = Color(0xFFEF4444).copy(alpha = 0.85f),
-                        start = toScreen(targetCp.position),
-                        end = center,
-                        strokeWidth = 3.5f
-                    )
-                }
                 val lux = mp.lux
-                val radius = if (lux != null) {
-                    (scale * 0.78f).coerceIn(52f, 86f)
-                } else {
-                    (scale * 0.20f).coerceIn(12f, 22f)
-                }
-                val fill = lux?.let { luxCircleColor(it) } ?: Color(0xFFF97316)
-                drawCircle(color = Color.White, radius = radius + 3f, center = center)
-                drawCircle(color = fill, radius = radius, center = center)
                 if (lux != null) {
-                    val label = lux.roundToInt().toString()
-                    val lightFill = fill.red * 0.299f + fill.green * 0.587f + fill.blue * 0.114f > 0.62f
-                    pointBadgePaint.color = if (lightFill) {
-                        android.graphics.Color.parseColor("#1E293B")
-                    } else {
-                        android.graphics.Color.WHITE
-                    }
-                    var textSize = radius * 0.72f
-                    pointBadgePaint.textSize = textSize
-                    while (textSize > 11f && pointBadgePaint.measureText(label) > radius * 1.55f) {
-                        textSize -= 1f
-                        pointBadgePaint.textSize = textSize
-                    }
-                    val metrics = pointBadgePaint.fontMetrics
-                    drawContext.canvas.nativeCanvas.drawText(
-                        label,
-                        center.x,
-                        center.y - (metrics.ascent + metrics.descent) / 2f,
-                        pointBadgePaint
-                    )
+                    val dotRadius = (scale * 0.085f).coerceIn(5.5f, 9f)
+                    drawCircle(color = Color.White, radius = dotRadius + 2.5f, center = center)
+                    drawCircle(color = luxCircleColor(lux), radius = dotRadius, center = center)
                 } else {
+                    val radius = (scale * 0.16f).coerceIn(10f, 18f)
+                    drawCircle(color = Color.White, radius = radius + 2.5f, center = center)
+                    drawCircle(color = Color(0xFFF97316), radius = radius, center = center)
                     pointBadgePaint.color = android.graphics.Color.WHITE
-                    pointBadgePaint.textSize = (scale * 0.24f).coerceIn(20f, 32f)
+                    pointBadgePaint.textSize = (scale * 0.22f).coerceIn(16f, 26f)
                     drawContext.canvas.nativeCanvas.drawText(
                         mp.id.toString(),
                         center.x,
@@ -331,6 +337,49 @@ fun FloorPlanCanvas(
 
                 drawCircle(color = Color.White, radius = 19f, center = center)
                 drawCircle(color = Color(0xFF2563EB), radius = 14f, center = center)
+            }
+        }
+
+        LuxLegendBar(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(horizontal = 16.dp, vertical = 10.dp)
+        )
+    }
+}
+
+@Composable
+private fun LuxLegendBar(modifier: Modifier = Modifier) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(Color.White.copy(alpha = 0.90f))
+            .padding(horizontal = 12.dp, vertical = 6.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(8.dp)
+                .clip(RoundedCornerShape(4.dp))
+                .background(
+                    Brush.horizontalGradient(
+                        colors = LuxColorScale.stops.map { it.second }
+                    )
+                )
+        )
+        Spacer(modifier = Modifier.height(3.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            listOf("0", "50", "100", "250", "500+ лк").forEach { label ->
+                Text(
+                    text = label,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = Color(0xFF334155)
+                )
             }
         }
     }

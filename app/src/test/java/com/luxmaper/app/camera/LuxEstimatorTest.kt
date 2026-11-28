@@ -13,7 +13,7 @@ class LuxEstimatorTest {
             exposureNs = 10_000_000L,
             iso = 100
         )
-        assertEquals(1250f, lux!!, 0.5f)
+        assertEquals(250f, lux!!, 0.5f)
     }
 
     @Test
