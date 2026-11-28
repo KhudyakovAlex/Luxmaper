@@ -8,6 +8,7 @@ import com.luxmaper.app.model.MeasurementPoint
 import com.luxmaper.app.model.Point2D
 import com.luxmaper.app.model.RoomZone
 import kotlin.math.ceil
+import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
@@ -112,6 +113,40 @@ object LuxHeatmapMath {
         }
         return if (weightSum > 0.0) (weightedSum / weightSum).toFloat() else samples[0].lux
     }
+
+    /**
+     * Билинейная интерполяция по центрам обойдённых ячеек сетки с зажатием (clamp) у стен.
+     * В отличие от глобального IDW не создаёт «пятен» внутри квадратов и не перетягивает
+     * цвет у стены далёкими яркими ячейками из центра комнаты.
+     */
+    fun interpolateGridBilinear(wx: Float, wy: Float, state: RoomGridState): Float? {
+        val grid = state.grid
+        val gx = ((wx - grid.minX) / grid.cellWidth - 0.5f).coerceIn(0f, (grid.cols - 1).toFloat())
+        val gy = ((wy - grid.minY) / grid.cellHeight - 0.5f).coerceIn(0f, (grid.rows - 1).toFloat())
+        val x0 = floor(gx).toInt().coerceIn(0, grid.cols - 1)
+        val y0 = floor(gy).toInt().coerceIn(0, grid.rows - 1)
+        val x1 = min(x0 + 1, grid.cols - 1)
+        val y1 = min(y0 + 1, grid.rows - 1)
+        val tx = gx - x0
+        val ty = gy - y0
+
+        var weightedSum = 0f
+        var weightSum = 0f
+
+        fun addCorner(col: Int, row: Int, weight: Float) {
+            if (weight <= 0f) return
+            val lux = state.measurementAt(col, row)?.point?.lux ?: return
+            weightedSum += lux * weight
+            weightSum += weight
+        }
+
+        addCorner(x0, y0, (1f - tx) * (1f - ty))
+        if (x1 != x0) addCorner(x1, y0, tx * (1f - ty))
+        if (y1 != y0) addCorner(x0, y1, (1f - tx) * ty)
+        if (x1 != x0 && y1 != y0) addCorner(x1, y1, tx * ty)
+
+        return if (weightSum > 0f) weightedSum / weightSum else null
+    }
 }
 
 /**
@@ -175,6 +210,64 @@ fun buildRoomHeatmaps(
             minY = minY,
             maxX = maxX,
             maxY = maxY,
+            image = bitmap.asImageBitmap()
+        )
+    }
+    return result
+}
+
+/**
+ * Строит тепловую карту в режиме «По сетке»:
+ * - для карты берутся только показания, ближайшие к центрам обойдённых ячеек;
+ * - используется билинейная интерполяция по соседним ячейкам (с clamp у стен — без пятен);
+ * - пиксели необойдённых ячеек остаются прозрачными, чтобы на плане были видны пробелы.
+ */
+fun buildGridRoomHeatmaps(
+    floorPlan: FloorPlan,
+    gridStates: Map<Int, RoomGridState>,
+    cellMeters: Float = 0.05f,
+    alpha: Int = 195
+): Map<Int, RoomHeatmapBitmap> {
+    if (gridStates.isEmpty()) return emptyMap()
+
+    val result = HashMap<Int, RoomHeatmapBitmap>(gridStates.size)
+    for ((roomIdx, state) in gridStates) {
+        if (state.coveredByKey.isEmpty()) continue
+        val grid = state.grid
+        val spanX = grid.maxX - grid.minX
+        val spanY = grid.maxY - grid.minY
+        if (spanX <= 0.05f || spanY <= 0.05f) continue
+
+        val widthPx = max(2, ceil(spanX / cellMeters).toInt().coerceAtMost(240))
+        val heightPx = max(2, ceil(spanY / cellMeters).toInt().coerceAtMost(240))
+        val pixels = IntArray(widthPx * heightPx)
+
+        val stepX = spanX / widthPx
+        val stepY = spanY / heightPx
+        var idx = 0
+        for (iy in 0 until heightPx) {
+            val wy = grid.minY + (iy + 0.5f) * stepY
+            val row = floor((wy - grid.minY) / grid.cellHeight).toInt().coerceIn(0, grid.rows - 1)
+            for (ix in 0 until widthPx) {
+                val wx = grid.minX + (ix + 0.5f) * stepX
+                val col = floor((wx - grid.minX) / grid.cellWidth).toInt().coerceIn(0, grid.cols - 1)
+                pixels[idx++] = if (state.measurementAt(col, row) != null) {
+                    val lux = LuxHeatmapMath.interpolateGridBilinear(wx, wy, state)
+                    if (lux != null) LuxColorScale.argb(lux, alpha) else 0
+                } else {
+                    0
+                }
+            }
+        }
+
+        val bitmap = Bitmap.createBitmap(widthPx, heightPx, Bitmap.Config.ARGB_8888)
+        bitmap.setPixels(pixels, 0, widthPx, 0, 0, widthPx, heightPx)
+        result[roomIdx] = RoomHeatmapBitmap(
+            roomIndex = roomIdx,
+            minX = grid.minX,
+            minY = grid.minY,
+            maxX = grid.maxX,
+            maxY = grid.maxY,
             image = bitmap.asImageBitmap()
         )
     }

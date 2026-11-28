@@ -26,6 +26,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
@@ -61,6 +62,8 @@ fun FloorPlanCanvas(
     currentPose: PlanPose2D?,
     trajectory: List<Point2D>,
     measurementPoints: List<MeasurementPoint>,
+    gridModeEnabled: Boolean = false,
+    gridStates: Map<Int, RoomGridState> = emptyMap(),
     modifier: Modifier = Modifier
 ) {
     var userZoom by remember { mutableFloatStateOf(1f) }
@@ -108,8 +111,22 @@ fun FloorPlanCanvas(
     }
 
     val luxPointsKey = measurementPoints.map { Triple(it.id, it.position, it.lux) }
-    val roomHeatmaps = remember(floorPlan, luxPointsKey) {
-        buildRoomHeatmaps(floorPlan, measurementPoints)
+    val roomHeatmaps = remember(floorPlan, luxPointsKey, gridModeEnabled, gridStates) {
+        if (gridModeEnabled) {
+            buildGridRoomHeatmaps(floorPlan, gridStates)
+        } else {
+            buildRoomHeatmaps(floorPlan, measurementPoints)
+        }
+    }
+    val selectedGridPointIds = remember(gridModeEnabled, gridStates) {
+        if (!gridModeEnabled) {
+            emptySet()
+        } else {
+            gridStates.values
+                .flatMap { it.coveredByKey.values }
+                .map { it.point.id }
+                .toSet()
+        }
     }
 
     Box(
@@ -159,7 +176,10 @@ fun FloorPlanCanvas(
                 }
                 val heatmap = roomHeatmaps[index]
                 if (heatmap != null) {
-                    drawPath(path = path, color = Color.White.copy(alpha = 0.85f))
+                    drawPath(
+                        path = path,
+                        color = if (gridModeEnabled) fillColor else Color.White.copy(alpha = 0.85f)
+                    )
                     val topLeft = toScreen(Point2D(heatmap.minX, heatmap.minY))
                     val bottomRight = toScreen(Point2D(heatmap.maxX, heatmap.maxY))
                     val dstW = (bottomRight.x - topLeft.x).roundToInt().coerceAtLeast(1)
@@ -169,11 +189,53 @@ fun FloorPlanCanvas(
                             image = heatmap.image,
                             dstOffset = IntOffset(topLeft.x.roundToInt(), topLeft.y.roundToInt()),
                             dstSize = IntSize(dstW, dstH),
-                            filterQuality = FilterQuality.Medium
+                            filterQuality = if (gridModeEnabled) FilterQuality.Low else FilterQuality.Medium
                         )
                     }
                 } else {
                     drawPath(path = path, color = fillColor)
+                }
+
+                if (gridModeEnabled) {
+                    val roomGridState = gridStates[index]
+                    if (roomGridState != null) {
+                        clipPath(path) {
+                            val targetRadius = (scale * 0.075f).coerceIn(4f, 8f)
+                            for (cell in roomGridState.grid.cells) {
+                                val tl = toScreen(Point2D(cell.minX, cell.minY))
+                                val br = toScreen(Point2D(cell.maxX, cell.maxY))
+                                val rectSize = Size(br.x - tl.x, br.y - tl.y)
+                                val covered = roomGridState.isCovered(cell)
+                                if (covered) {
+                                    drawRect(
+                                        color = Color(0xFF0F172A).copy(alpha = 0.16f),
+                                        topLeft = tl,
+                                        size = rectSize,
+                                        style = Stroke(width = 1.2f)
+                                    )
+                                } else {
+                                    drawRect(
+                                        color = Color(0xFF475569).copy(alpha = 0.45f),
+                                        topLeft = tl,
+                                        size = rectSize,
+                                        style = Stroke(width = 1.6f)
+                                    )
+                                    val c = toScreen(Point2D(cell.centerX, cell.centerY))
+                                    drawCircle(
+                                        color = Color.White.copy(alpha = 0.85f),
+                                        radius = targetRadius,
+                                        center = c
+                                    )
+                                    drawCircle(
+                                        color = Color(0xFF475569).copy(alpha = 0.75f),
+                                        radius = targetRadius,
+                                        center = c,
+                                        style = Stroke(width = 1.8f)
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -295,9 +357,18 @@ fun FloorPlanCanvas(
                 val center = toScreen(mp.position)
                 val lux = mp.lux
                 if (lux != null) {
+                    val isSelected = !gridModeEnabled || mp.id in selectedGridPointIds
                     val dotRadius = (scale * 0.085f).coerceIn(5.5f, 9f)
-                    drawCircle(color = Color.White, radius = dotRadius + 2.5f, center = center)
-                    drawCircle(color = luxCircleColor(lux), radius = dotRadius, center = center)
+                    if (isSelected) {
+                        drawCircle(color = Color.White, radius = dotRadius + 2.5f, center = center)
+                        drawCircle(color = luxCircleColor(lux), radius = dotRadius, center = center)
+                    } else {
+                        drawCircle(
+                            color = Color(0xFF475569).copy(alpha = 0.30f),
+                            radius = (dotRadius * 0.45f).coerceAtLeast(2.5f),
+                            center = center
+                        )
+                    }
                 } else {
                     val radius = (scale * 0.16f).coerceIn(10f, 18f)
                     drawCircle(color = Color.White, radius = radius + 2.5f, center = center)

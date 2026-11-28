@@ -68,4 +68,12 @@ class DoorAnchoringTest {
         val first = da.update(identity, ArPose2D(3.2f, 2.3f, 0f), 33L)!!
         assertNull(da.update(first.transform, ArPose2D(3.9f, 2.3f, 0f), 500L))
     }
+
+    @Test
+    fun enteringRoom4_notHijackedByRoom3Door() {
+        val da = DoorAnchoring(plan)
+        // Вход в Комнату 4 на Y=6.72 пересекает линию X=4.95 ниже проёма Комнаты 3 (Y=5.35..6.15) на 57 см
+        assertNull(da.update(identity, ArPose2D(5.15f, 6.72f, 0f), 0L))
+        assertNull(da.update(identity, ArPose2D(4.85f, 6.72f, 0f), 33L))
+    }
 }

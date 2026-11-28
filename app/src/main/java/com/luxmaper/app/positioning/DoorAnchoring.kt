@@ -53,10 +53,12 @@ class DoorAnchoring(private val floorPlan: FloorPlan) {
             val crossing = findCrossing(prev, curr, door) ?: continue
             val lastSnap = lastSnapMsByDoor[index]
             if (lastSnap != null && nowMs - lastSnap < DOOR_COOLDOWN_MS) continue
-            lastSnapMsByDoor[index] = nowMs
-
             val (t, estimated) = crossing
             val corrected = correctedDoorPoint(door, estimated)
+            if (hypot(corrected.x - estimated.x, corrected.y - estimated.y) > MAX_SHIFT_METERS) {
+                continue
+            }
+            lastSnapMsByDoor[index] = nowMs
             val arAtCrossing = ArPose2D(
                 x = prevAr.x + (arPose.x - prevAr.x) * t,
                 z = prevAr.z + (arPose.z - prevAr.z) * t,
@@ -109,7 +111,8 @@ class DoorAnchoring(private val floorPlan: FloorPlan) {
 
     companion object {
         private const val DOOR_COOLDOWN_MS = 2000L
-        private const val SPAN_TOLERANCE_METERS = 0.60f
+        private const val SPAN_TOLERANCE_METERS = 0.30f
+        private const val MAX_SHIFT_METERS = 0.60f
         private const val BODY_CLEARANCE_METERS = 0.20f
         private const val NARROW_DOOR_METERS = 1.0f
         private const val NARROW_DOOR_CENTER_PULL = 0.5f

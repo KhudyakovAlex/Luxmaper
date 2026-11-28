@@ -14,7 +14,10 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
@@ -40,6 +43,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.luxmaper.app.link.NearbyPhone
 import com.luxmaper.app.model.FloorPlan
 import com.luxmaper.app.model.MeasurementPoint
 import com.luxmaper.app.model.PlanPose2D
@@ -70,15 +74,35 @@ fun PositioningScreen(
     totalDistanceMeters: Float,
     wallCollisionEnabled: Boolean,
     measurementPoints: List<MeasurementPoint>,
+    gridModeEnabled: Boolean,
+    onToggleGridMode: () -> Unit,
     hasCameraPermission: Boolean,
     onRequestPermission: () -> Unit,
     onStartFromEntrance: () -> Unit,
     onCalibrateCorridorEnd: () -> Unit,
     onAdjustCameraHeight: (Float) -> Unit,
     onToggleWallCollision: () -> Unit,
-    onRestart: () -> Unit
+    onRestart: () -> Unit,
+    remoteLuxEnabled: Boolean,
+    linkStatus: String,
+    nearbyPhones: List<NearbyPhone>,
+    onToggleRemoteLux: () -> Unit,
+    onOpenLuxMeter: () -> Unit,
+    onPickPhone: (String) -> Unit
 ) {
     var expandCameraPreview by remember { mutableStateOf(false) }
+
+    val roomGrids = remember(floorPlan) { MeasurementGridMath.buildRoomGrids(floorPlan) }
+    val luxPointsKey = measurementPoints.map { Triple(it.id, it.position, it.lux) }
+    val gridStates = remember(floorPlan, roomGrids, luxPointsKey, gridModeEnabled) {
+        if (gridModeEnabled) {
+            MeasurementGridMath.assignMeasurements(roomGrids, floorPlan, measurementPoints)
+        } else {
+            emptyMap()
+        }
+    }
+    val coveredCells = gridStates.values.sumOf { it.coveredCount }
+    val totalCells = roomGrids.values.sumOf { it.cells.size }
 
     Column(
         modifier = Modifier
@@ -109,6 +133,8 @@ fun PositioningScreen(
                 currentPose = currentPlanPose,
                 trajectory = trajectory,
                 measurementPoints = measurementPoints,
+                gridModeEnabled = gridModeEnabled,
+                gridStates = gridStates,
                 modifier = Modifier.fillMaxSize()
             )
 
@@ -209,6 +235,27 @@ fun PositioningScreen(
                         Spacer(modifier = Modifier.height(12.dp))
                     }
 
+                    MeasurementModeRow(
+                        gridModeEnabled = gridModeEnabled,
+                        coveredCells = coveredCells,
+                        totalCells = totalCells,
+                        onSelectGridMode = { wantGrid ->
+                            if (wantGrid != gridModeEnabled) onToggleGridMode()
+                        }
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    RemoteLuxControls(
+                        isStarted = false,
+                        remoteLuxEnabled = remoteLuxEnabled,
+                        linkStatus = linkStatus,
+                        nearbyPhones = nearbyPhones,
+                        onToggleRemoteLux = onToggleRemoteLux,
+                        onOpenLuxMeter = onOpenLuxMeter,
+                        onPickPhone = onPickPhone
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+
                     Button(
                         onClick = onStartFromEntrance,
                         enabled = isReadyToStart,
@@ -239,6 +286,27 @@ fun PositioningScreen(
                         )
                         Spacer(modifier = Modifier.height(8.dp))
                     }
+
+                    MeasurementModeRow(
+                        gridModeEnabled = gridModeEnabled,
+                        coveredCells = coveredCells,
+                        totalCells = totalCells,
+                        onSelectGridMode = { wantGrid ->
+                            if (wantGrid != gridModeEnabled) onToggleGridMode()
+                        }
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    RemoteLuxControls(
+                        isStarted = true,
+                        remoteLuxEnabled = remoteLuxEnabled,
+                        linkStatus = linkStatus,
+                        nearbyPhones = nearbyPhones,
+                        onToggleRemoteLux = onToggleRemoteLux,
+                        onOpenLuxMeter = onOpenLuxMeter,
+                        onPickPhone = onPickPhone
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -279,6 +347,134 @@ fun PositioningScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun MeasurementModeRow(
+    gridModeEnabled: Boolean,
+    coveredCells: Int,
+    totalCells: Int,
+    onSelectGridMode: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(Color(0xFFF1F5F9))
+            .padding(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        ModeSegmentButton(
+            text = "Свободный",
+            selected = !gridModeEnabled,
+            onClick = { onSelectGridMode(false) },
+            modifier = Modifier.weight(1f)
+        )
+        ModeSegmentButton(
+            text = if (gridModeEnabled && totalCells > 0) {
+                "По сетке ($coveredCells/$totalCells)"
+            } else {
+                "По сетке"
+            },
+            selected = gridModeEnabled,
+            onClick = { onSelectGridMode(true) },
+            modifier = Modifier.weight(1f)
+        )
+    }
+}
+
+@Composable
+private fun ModeSegmentButton(
+    text: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (selected) Color(0xFF1E293B) else Color.Transparent)
+            .clickable(onClick = onClick)
+            .padding(vertical = 7.dp, horizontal = 6.dp)
+    ) {
+        Text(
+            text = text,
+            color = if (selected) Color.White else Color(0xFF475569),
+            fontSize = 12.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
+private fun RemoteLuxControls(
+    isStarted: Boolean,
+    remoteLuxEnabled: Boolean,
+    linkStatus: String,
+    nearbyPhones: List<NearbyPhone>,
+    onToggleRemoteLux: () -> Unit,
+    onOpenLuxMeter: () -> Unit,
+    onPickPhone: (String) -> Unit
+) {
+    OutlinedButton(
+        onClick = onToggleRemoteLux,
+        colors = if (remoteLuxEnabled) {
+            ButtonDefaults.outlinedButtonColors(containerColor = Color(0xFFDCFCE7))
+        } else {
+            ButtonDefaults.outlinedButtonColors()
+        },
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(44.dp)
+    ) {
+        Text(
+            text = if (remoteLuxEnabled) "Люкс со второго телефона: вкл" else "Люкс со второго телефона",
+            fontSize = 13.sp,
+            maxLines = 1
+        )
+    }
+    if (remoteLuxEnabled) {
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+            text = linkStatus.ifBlank { "Ищем второй телефон..." },
+            fontSize = 12.sp,
+            color = Color(0xFF334155),
+            maxLines = 2
+        )
+        if (nearbyPhones.isNotEmpty() && !linkStatus.startsWith("Подключено")) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 132.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                nearbyPhones.forEach { phone ->
+                    OutlinedButton(
+                        onClick = { onPickPhone(phone.address) },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(36.dp)
+                    ) {
+                        Text(phone.name, fontSize = 12.sp, maxLines = 1)
+                    }
+                }
+            }
+        }
+    } else if (!isStarted) {
+        Spacer(modifier = Modifier.height(8.dp))
+        OutlinedButton(
+            onClick = onOpenLuxMeter,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(44.dp)
+        ) {
+            Text("Режим люксометра", fontSize = 13.sp)
         }
     }
 }

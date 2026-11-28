@@ -1,8 +1,14 @@
 package com.luxmaper.app
 
 import android.Manifest
+import android.bluetooth.BluetoothAdapter
+import android.content.ComponentName
+import android.content.Intent
+import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.opengl.GLSurfaceView
+import android.os.Build
+import android.os.IBinder
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -32,6 +38,11 @@ import com.luxmaper.app.ar.ArCoreSessionRenderer
 import com.luxmaper.app.camera.LuxEstimator
 import com.luxmaper.app.camera.UltrawideCameraController
 import com.luxmaper.app.feedback.ScanFeedback
+import com.luxmaper.app.link.LeadLuxClient
+import com.luxmaper.app.link.LuxLink
+import com.luxmaper.app.link.LuxMeterService
+import com.luxmaper.app.link.NearbyPhone
+import com.luxmaper.app.link.bluetoothAdapter
 import com.luxmaper.app.model.ArPose2D
 import com.luxmaper.app.model.MeasurementPoint
 import com.luxmaper.app.model.PlanPose2D
@@ -47,6 +58,7 @@ import com.luxmaper.app.positioning.PdrTracker
 import com.luxmaper.app.positioning.PhoneAttitude
 import com.luxmaper.app.positioning.VisualOdometryTracker
 import com.luxmaper.app.session.SessionLogger
+import com.luxmaper.app.ui.LuxMeterScreen
 import com.luxmaper.app.ui.PositioningScreen
 import kotlin.math.abs
 import kotlin.math.cos
@@ -97,6 +109,10 @@ class MainActivity : ComponentActivity() {
 
     private enum class LuxPhase { IDLE, CAPTURE, WAIT_WALKING }
 
+    private enum class PhoneRole { LEAD, LUX }
+
+    private enum class BluetoothGoal { LEAD, LUX }
+
     private val luxHandler = Handler(Looper.getMainLooper())
     private val scanFeedback by lazy { ScanFeedback(this) }
     private val phoneAttitude by lazy {
@@ -137,9 +153,37 @@ class MainActivity : ComponentActivity() {
     private var currentPlanPose by mutableStateOf<PlanPose2D?>(null)
     private var totalDistanceMeters by mutableFloatStateOf(0f)
     private var wallCollisionEnabled by mutableStateOf(false)
+    private var gridModeEnabled by mutableStateOf(false)
 
     private val trajectory = mutableStateListOf<Point2D>()
     private val measurementPoints = mutableStateListOf<MeasurementPoint>()
+
+    private var phoneRole by mutableStateOf(PhoneRole.LEAD)
+    private var remoteLuxEnabled by mutableStateOf(false)
+    private var linkStatus by mutableStateOf("")
+    private var nearbyPhones by mutableStateOf<List<NearbyPhone>>(emptyList())
+    private var luxReadout by mutableStateOf("—")
+    private var luxAimHint by mutableStateOf("Переверните телефон шириком в потолок")
+    private var bluetoothGoal: BluetoothGoal? = null
+    private var leadClient: LeadLuxClient? = null
+    private var luxService: LuxMeterService? = null
+    private var luxServiceBound = false
+
+    private val luxServiceConnection = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+            val bound = (service as? LuxMeterService.LocalBinder)?.service ?: return
+            luxService = bound
+            bound.setUiListener { state ->
+                luxReadout = state.luxText
+                luxAimHint = state.aimHint
+                linkStatus = state.linkStatus
+            }
+        }
+
+        override fun onServiceDisconnected(name: ComponentName?) {
+            luxService = null
+        }
+    }
 
     private val cameraPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -147,10 +191,28 @@ class MainActivity : ComponentActivity() {
         hasCameraPermission = granted
         if (granted) {
             setupArSurfaceIfNeeded()
-            resumePositioning()
+            if (bluetoothGoal == BluetoothGoal.LUX) {
+                retryBluetoothGoal()
+            } else {
+                resumePositioning()
+            }
         } else {
             trackingStatus = TrackingStatus.UNAVAILABLE
             trackingHint = "Разрешите камеру для работы визуального позиционирования"
+        }
+    }
+
+    private val bluetoothPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { _ ->
+        val bluetoothGranted = requiredBluetoothPermissions().all {
+            ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED
+        }
+        if (bluetoothGranted) {
+            retryBluetoothGoal()
+        } else {
+            bluetoothGoal = null
+            linkStatus = "Нужен доступ к Bluetooth"
         }
     }
 
@@ -171,6 +233,17 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             MaterialTheme {
+                if (phoneRole == PhoneRole.LUX) {
+                    LuxMeterScreen(
+                        luxText = luxReadout,
+                        aimHint = luxAimHint,
+                        linkStatus = linkStatus,
+                        onShowPhone = { requestDiscoverable() },
+                        onBack = { exitLuxMeter() }
+                    )
+                    return@MaterialTheme
+                }
+
                 val isReadyToStart = when (engine) {
                     PositioningEngine.ARCORE -> trackingStatus == TrackingStatus.TRACKING && hasArPose
                     PositioningEngine.CAMERA_VIO -> trackingStatus == TrackingStatus.TRACKING && hasGyroHeading
@@ -197,6 +270,8 @@ class MainActivity : ComponentActivity() {
                     totalDistanceMeters = totalDistanceMeters,
                     wallCollisionEnabled = wallCollisionEnabled,
                     measurementPoints = measurementPoints,
+                    gridModeEnabled = gridModeEnabled,
+                    onToggleGridMode = { gridModeEnabled = !gridModeEnabled },
                     hasCameraPermission = hasCameraPermission,
                     onRequestPermission = {
                         cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
@@ -233,7 +308,13 @@ class MainActivity : ComponentActivity() {
                         trajectory.clear()
                         measurementPoints.clear()
                         voTracker.reset()
-                    }
+                    },
+                    remoteLuxEnabled = remoteLuxEnabled,
+                    linkStatus = linkStatus,
+                    nearbyPhones = nearbyPhones,
+                    onToggleRemoteLux = { toggleRemoteLux() },
+                    onOpenLuxMeter = { openLuxMeter() },
+                    onPickPhone = { address -> leadClient?.connect(address) }
                 )
             }
         }
@@ -551,12 +632,12 @@ class MainActivity : ComponentActivity() {
                     return@runOnUiThread
                 }
 
-                // Мягкий фильтр одиночных выбросов без перезапуска сессии ARCore
+                // Мягкий фильтр одиночных выбросов без перезапуска сессии ARCore (под плавный шаг ≤ 3 км/ч)
                 val prevAr = lastValidArPose
                 if (prevAr != null && lastValidArTimeMs > 0L) {
                     val dtSec = ((now - lastValidArTimeMs).coerceIn(16L, 3000L)) / 1000f
                     val stepMeters = hypot(arPose.x - prevAr.x, arPose.z - prevAr.z)
-                    val maxAllowedStep = max(1.0f, dtSec * 5.0f)
+                    val maxAllowedStep = max(0.25f, dtSec * 2.0f)
                     if (stepMeters > maxAllowedStep) {
                         // Если ARCore после паузы перепрыгнул в другую точку — перепривязываемся, не убивая сессию
                         if (isStarted && currentPlanPose != null) {
@@ -817,6 +898,11 @@ class MainActivity : ComponentActivity() {
         hasGyroAttitude = true
 
         if (!isStarted || engine != PositioningEngine.ARCORE) return
+        if (phoneRole == PhoneRole.LUX || remoteLuxEnabled) {
+            ceilingSinceMs = 0L
+            walkingSinceMs = 0L
+            return
+        }
 
         val ceiling = sample.cameraUp > PhoneAttitude.UP_ENTER &&
             sample.gyroRadPerSec < PhoneAttitude.STILL_GYRO
@@ -1000,6 +1086,8 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         cameraResumeAttempts = 0
+        retryBluetoothGoal()
+        if (phoneRole == PhoneRole.LUX) return
         if (isStarted && engine == PositioningEngine.ARCORE) {
             phoneAttitude.start()
         }
@@ -1027,6 +1115,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun resumePositioning() {
+        if (phoneRole == PhoneRole.LUX) return
         if (engine == PositioningEngine.SENSORS_PDR) {
             ensurePdrTrackerStarted()
             return
@@ -1111,6 +1200,8 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        stopLeadLink()
+        stopLuxMeterService()
         super.onDestroy()
         luxHandler.removeCallbacksAndMessages(null)
         phoneAttitude.stop()
@@ -1121,5 +1212,194 @@ class MainActivity : ComponentActivity() {
         arRenderer?.detachSession()
         arSession?.close()
         arSession = null
+    }
+
+    private fun toggleRemoteLux() {
+        if (remoteLuxEnabled) {
+            stopLeadLink()
+            linkStatus = ""
+            return
+        }
+        ensureBluetooth(BluetoothGoal.LEAD) { startLeadLink() }
+    }
+
+    private fun openLuxMeter() {
+        ensureBluetooth(BluetoothGoal.LUX) { openLuxMeterNow() }
+    }
+
+    private fun ensureBluetooth(goal: BluetoothGoal, ready: () -> Unit) {
+        bluetoothGoal = goal
+        val adapter = bluetoothAdapter()
+        if (adapter == null) {
+            bluetoothGoal = null
+            linkStatus = "Bluetooth недоступен"
+            return
+        }
+        val missing = requiredBluetoothPermissions().filter {
+            ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
+        }
+        if (missing.isNotEmpty()) {
+            val ask = ArrayList(missing)
+            if (Build.VERSION.SDK_INT >= 33 &&
+                ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
+                PackageManager.PERMISSION_GRANTED
+            ) {
+                ask += Manifest.permission.POST_NOTIFICATIONS
+            }
+            bluetoothPermissionLauncher.launch(ask.toTypedArray())
+            return
+        }
+        if (!adapter.isEnabled) {
+            linkStatus = "Включите Bluetooth"
+            startActivity(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
+            return
+        }
+        bluetoothGoal = null
+        ready()
+    }
+
+    private fun retryBluetoothGoal() {
+        val goal = bluetoothGoal ?: return
+        val adapter = bluetoothAdapter() ?: return
+        if (!adapter.isEnabled) return
+        if (requiredBluetoothPermissions().any {
+                ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
+            }
+        ) {
+            return
+        }
+        bluetoothGoal = null
+        when (goal) {
+            BluetoothGoal.LEAD -> startLeadLink()
+            BluetoothGoal.LUX -> openLuxMeterNow()
+        }
+    }
+
+    private fun requiredBluetoothPermissions(): Array<String> {
+        val permissions = ArrayList<String>()
+        if (Build.VERSION.SDK_INT >= 31) {
+            permissions += Manifest.permission.BLUETOOTH_CONNECT
+            permissions += Manifest.permission.BLUETOOTH_SCAN
+            permissions += Manifest.permission.BLUETOOTH_ADVERTISE
+        }
+        return permissions.toTypedArray()
+    }
+
+    private fun startLeadLink() {
+        if (leadClient != null) return
+        if (luxPhase != LuxPhase.IDLE) cancelLuxCapture(resumeAr = true)
+        remoteLuxEnabled = true
+        linkStatus = "Ищем второй телефон..."
+        val client = LeadLuxClient(
+            context = this,
+            onStatus = { status ->
+                if (!isDestroyed && phoneRole == PhoneRole.LEAD && remoteLuxEnabled) linkStatus = status
+            },
+            onPhones = { phones ->
+                if (!isDestroyed && phoneRole == PhoneRole.LEAD && remoteLuxEnabled) nearbyPhones = phones
+            },
+            onLux = { lux ->
+                if (!isDestroyed && phoneRole == PhoneRole.LEAD) onRemoteLux(lux)
+            }
+        )
+        leadClient = client
+        client.start()
+    }
+
+    private fun stopLeadLink() {
+        bluetoothGoal = null
+        remoteLuxEnabled = false
+        leadClient?.stop()
+        leadClient = null
+        nearbyPhones = emptyList()
+    }
+
+    private fun onRemoteLux(lux: Float?) {
+        if (!remoteLuxEnabled) return
+        if (lux == null) {
+            linkStatus = "Подключено · нет замера"
+            return
+        }
+        linkStatus = "Подключено · ${lux.toInt()} лк"
+        if (!isStarted || trackingStatus != TrackingStatus.TRACKING) return
+        val pose = currentPlanPose ?: return
+        val point = Point2D(pose.x, pose.y)
+        val last = measurementPoints.lastOrNull()?.position
+        if (!LuxLink.shouldPlacePoint(last, point)) return
+        measurementPoints.add(
+            MeasurementPoint(
+                id = measurementPoints.size + 1,
+                position = point,
+                timestampMs = System.currentTimeMillis(),
+                lux = lux,
+                rawArPose = latestArPose
+            )
+        )
+        infoBanner = "Замер: ${lux.toInt()} лк"
+        sessionLogger?.logEvent(
+            "LUX",
+            String.format(java.util.Locale.US, "lux=%.1f;src=bt", lux),
+            point
+        )
+    }
+
+    private fun openLuxMeterNow() {
+        if (phoneRole == PhoneRole.LUX) return
+        if (!hasCameraPermission) {
+            bluetoothGoal = BluetoothGoal.LUX
+            linkStatus = "Нужен доступ к камере"
+            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+            return
+        }
+        cancelLuxCapture(resumeAr = false)
+        stopLeadLink()
+        phoneAttitude.stop()
+        phoneRole = PhoneRole.LUX
+        linkStatus = "Запуск люксометра..."
+        luxReadout = "—"
+        luxAimHint = "Переверните телефон шириком в потолок"
+        glSurfaceView?.onPause()
+        try {
+            arSession?.pause()
+        } catch (_: Throwable) {
+        }
+        val intent = Intent(this, LuxMeterService::class.java)
+        androidx.core.content.ContextCompat.startForegroundService(this, intent)
+        bindService(intent, luxServiceConnection, android.content.Context.BIND_AUTO_CREATE)
+        luxServiceBound = true
+        requestDiscoverable()
+    }
+
+    private fun exitLuxMeter() {
+        bluetoothGoal = null
+        stopLuxMeterService()
+        phoneRole = PhoneRole.LEAD
+        linkStatus = ""
+        luxReadout = "—"
+        resumePositioning()
+    }
+
+    private fun stopLuxMeterService() {
+        luxService?.setUiListener(null)
+        luxService = null
+        if (luxServiceBound) {
+            try {
+                unbindService(luxServiceConnection)
+            } catch (_: Throwable) {
+            }
+            luxServiceBound = false
+        }
+        stopService(Intent(this, LuxMeterService::class.java))
+    }
+
+    private fun requestDiscoverable() {
+        try {
+            val intent = Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE).apply {
+                putExtra(BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION, 300)
+            }
+            startActivity(intent)
+        } catch (_: SecurityException) {
+            linkStatus = "Разрешите видимость по Bluetooth"
+        }
     }
 }
