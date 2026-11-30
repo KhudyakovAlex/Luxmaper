@@ -21,6 +21,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.luxmaper.app.camera.HeldLuxMeter
 
 @Composable
 fun LuxMeterScreen(
@@ -30,7 +31,7 @@ fun LuxMeterScreen(
     onShowPhone: () -> Unit,
     onBack: () -> Unit
 ) {
-    val aimedUp = aimHint.startsWith("Ширик в потолок")
+    val aimedUp = aimHint.startsWith(HeldLuxMeter.AIMED_HINT_PREFIX)
     Column(
         modifier = Modifier
             .fillMaxSize()

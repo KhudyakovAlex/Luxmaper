@@ -6,12 +6,17 @@ import android.hardware.SensorManager
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import com.luxmaper.app.calibration.CalibrationChannel
+import com.luxmaper.app.calibration.CalibrationCurve
+import com.luxmaper.app.calibration.CalibrationRepository
 import com.luxmaper.app.link.LuxLink
+import com.luxmaper.app.photometry.FrameSample
 import com.luxmaper.app.positioning.PhoneAttitude
 
 /**
- * Люксометр второго телефона: ширик включён постоянно, телефон перевёрнут в потолок.
- * Наружу отдаётся среднее за последнюю секунду, и только пока объектив смотрит вверх.
+ * Люксометр второго телефона: основная камера свободна, ширик не открывается.
+ * Наружу — линейная кривая по 90% кадра, среднее за последнюю секунду,
+ * только пока объектив смотрит вверх.
  */
 class HeldLuxMeter(
     context: Context,
@@ -22,6 +27,9 @@ class HeldLuxMeter(
     private val attitude: PhoneAttitude
     private val main = Handler(Looper.getMainLooper())
     private val samples = ArrayDeque<Sample>()
+    private val curve = CalibrationCurve(
+        CalibrationRepository(appContext).loadPoints(CalibrationChannel.MAIN_90)
+    )
 
     @Volatile
     private var cameraUp = 0f
@@ -33,7 +41,7 @@ class HeldLuxMeter(
     var publishedLux: Float = Float.NaN
         private set
 
-    private var controller: UltrawideCameraController? = null
+    private var meter: MainCameraMeter? = null
     private var started = false
     private var lastUiMs = 0L
 
@@ -54,14 +62,16 @@ class HeldLuxMeter(
             main.post { onUi("—", "Нет датчика ориентации") }
         }
         attitude.start()
-        val camera = UltrawideCameraController(
+        val camera = MainCameraMeter(
             context = appContext,
-            onCameraSelected = {},
-            onLumaFrame = { _, _ -> },
-            onError = { err -> main.post { onUi("—", err) } },
-            onBrightness = { mean, exposureNs, iso -> onFrame(mean, exposureNs, iso) }
+            onSample = { sample -> onSample(sample) },
+            onError = { err ->
+                publishedLux = Float.NaN
+                synchronized(samples) { samples.clear() }
+                main.post { onUi("—", err) }
+            }
         )
-        controller = camera
+        meter = camera
         camera.start()
     }
 
@@ -70,13 +80,14 @@ class HeldLuxMeter(
         started = false
         publishedLux = Float.NaN
         attitude.stop()
-        controller?.stop()
-        controller = null
+        meter?.stop()
+        meter = null
         synchronized(samples) { samples.clear() }
     }
 
-    private fun onFrame(mean: Float, exposureNs: Long, iso: Int) {
-        val lux = LuxEstimator.estimate(mean, exposureNs, iso) ?: return
+    private fun onSample(sample: FrameSample) {
+        val lux = curve.evaluateLinear(sample.rawSignal90).lux.toFloat()
+        if (!lux.isFinite() || lux <= 0f) return
         val now = SystemClock.elapsedRealtime()
         val average = synchronized(samples) {
             samples.addLast(Sample(now, lux))
@@ -86,7 +97,7 @@ class HeldLuxMeter(
             if (samples.isEmpty() || now - samples.last().timeMs > WINDOW_MS) {
                 null
             } else {
-                LuxEstimator.average(samples.map { it.lux })
+                samples.sumOf { it.lux.toDouble() }.toFloat() / samples.size
             }
         }
         val aimed = hasAttitude && cameraUp > PhoneAttitude.UP_ENTER
@@ -97,15 +108,17 @@ class HeldLuxMeter(
         val hint = when {
             !hasRotationSensor -> "Нет датчика ориентации"
             !hasAttitude -> "Ждём датчик ориентации"
-            aimed -> "Ширик в потолок. Запрос каждые ${LuxLink.POLL_INTERVAL_MS / 1000} с"
-            else -> "Переверните телефон шириком в потолок"
+            aimed -> "$AIMED_HINT_PREFIX. Запрос каждые ${LuxLink.POLL_INTERVAL_MS / 1000} с"
+            else -> AIM_DOWN_HINT
         }
         main.post { onUi(text, hint) }
     }
 
     private data class Sample(val timeMs: Long, val lux: Float)
 
-    private companion object {
-        const val WINDOW_MS = 1000L
+    companion object {
+        const val AIMED_HINT_PREFIX = "Основная в потолок"
+        const val AIM_DOWN_HINT = "Переверните телефон основной камерой в потолок"
+        private const val WINDOW_MS = 1000L
     }
 }

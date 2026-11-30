@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import com.luxmaper.app.camera.HeldLuxMeter
+import com.luxmaper.app.camera.HeldLuxMeter.Companion.AIM_DOWN_HINT
 
 data class LuxMeterState(
     val luxText: String,
@@ -12,7 +13,7 @@ data class LuxMeterState(
 )
 
 /**
- * Второй телефон: камера постоянно в потолок, по Bluetooth только отвечает на запрос люкса.
+ * Второй телефон: основная камера в потолок, по Bluetooth только отвечает на запрос люкса.
  */
 class LuxMeterSession(
     context: Context,
@@ -20,7 +21,7 @@ class LuxMeterSession(
 ) {
     private val main = Handler(Looper.getMainLooper())
     private var luxText = "—"
-    private var aimHint = "Переверните телефон шириком в потолок"
+    private var aimHint = AIM_DOWN_HINT
     private var linkStatus = "Ждём ведущий телефон"
     private val meter = HeldLuxMeter(context) { text, hint ->
         luxText = text

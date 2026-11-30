@@ -35,6 +35,7 @@ import com.google.ar.core.exceptions.UnavailableDeviceNotCompatibleException
 import com.google.ar.core.exceptions.UnavailableSdkTooOldException
 import com.google.ar.core.exceptions.UnavailableUserDeclinedInstallationException
 import com.luxmaper.app.ar.ArCoreSessionRenderer
+import com.luxmaper.app.camera.HeldLuxMeter
 import com.luxmaper.app.camera.LuxEstimator
 import com.luxmaper.app.camera.UltrawideCameraController
 import com.luxmaper.app.feedback.ScanFeedback
@@ -163,7 +164,7 @@ class MainActivity : ComponentActivity() {
     private var linkStatus by mutableStateOf("")
     private var nearbyPhones by mutableStateOf<List<NearbyPhone>>(emptyList())
     private var luxReadout by mutableStateOf("—")
-    private var luxAimHint by mutableStateOf("Переверните телефон шириком в потолок")
+    private var luxAimHint by mutableStateOf(HeldLuxMeter.AIM_DOWN_HINT)
     private var bluetoothGoal: BluetoothGoal? = null
     private var leadClient: LeadLuxClient? = null
     private var luxService: LuxMeterService? = null
@@ -1357,7 +1358,7 @@ class MainActivity : ComponentActivity() {
         phoneRole = PhoneRole.LUX
         linkStatus = "Запуск люксометра..."
         luxReadout = "—"
-        luxAimHint = "Переверните телефон шириком в потолок"
+        luxAimHint = HeldLuxMeter.AIM_DOWN_HINT
         glSurfaceView?.onPause()
         try {
             arSession?.pause()

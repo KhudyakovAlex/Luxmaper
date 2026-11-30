@@ -13,6 +13,7 @@ import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import com.luxmaper.app.MainActivity
 import com.luxmaper.app.R
+import com.luxmaper.app.camera.HeldLuxMeter
 
 /**
  * Держит камеру люксометра, когда телефон лежит экраном вниз.
@@ -28,7 +29,7 @@ class LuxMeterService : Service() {
     private var uiListener: ((LuxMeterState) -> Unit)? = null
     private var latest = LuxMeterState(
         luxText = "—",
-        aimHint = "Переверните телефон шириком в потолок",
+        aimHint = HeldLuxMeter.AIM_DOWN_HINT,
         linkStatus = "Запуск люксометра..."
     )
 
@@ -86,7 +87,7 @@ class LuxMeterService : Service() {
         )
         val notification = NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("Люксометр")
-            .setContentText("Ширик в потолок. Ведущий сам забирает замер.")
+            .setContentText("Основная камера в потолок. Ведущий сам забирает замер.")
             .setSmallIcon(R.drawable.ic_lux_meter)
             .setOngoing(true)
             .setContentIntent(openApp)
