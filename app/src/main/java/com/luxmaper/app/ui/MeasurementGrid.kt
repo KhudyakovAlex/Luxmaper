@@ -66,7 +66,7 @@ internal fun cellKey(col: Int, row: Int): Long =
 
 object MeasurementGridMath {
 
-    const val DEFAULT_MAX_CELL_METERS = 1.0f
+    const val DEFAULT_MAX_CELL_METERS = 2.0f
 
     /**
      * Делит каждое помещение на равномерную сетку ячеек размером <= [maxCellMeters].

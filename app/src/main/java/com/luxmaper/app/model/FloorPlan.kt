@@ -203,4 +203,181 @@ object SampleFloorPlans {
             alignmentPoint = Point2D(5.70f, 2.30f)
         )
     }
+
+    /**
+     * Офис по чистому чертежу. Миллиметры: 41796, 6811, 18320, 13812, 5895, 5110.
+     * Перегородки без размеров сняты с картинки. Помещения без подписей.
+     * Чертёж повёрнут на 90° против часовой: крыло сверху, длинный фасад справа.
+     * Ось X вправо, Y вниз. Габарит 18.320 × 48.607 м.
+     * ПВУ — зеркальная Г: полоса крыла сверху и левый отсек до 13.812 м.
+     */
+    fun officePlan(): FloorPlan {
+        val width = 18.320f
+        val height = 48.607f
+        val notchX = 5.895f
+        val notchY = 13.812f
+        val wingY = 6.811f
+        val corridorX = 13.210f
+        val roomsX = 8.078f
+        val gardX = 11.204f
+        val y0 = 43.383f
+        val y1 = 37.461f
+        val y2 = 31.491f
+        val y3 = 26.788f
+        val y4 = 22.360f
+
+        val rooms = listOf(
+            RoomZone(
+                name = "",
+                polygon = listOf(
+                    Point2D(0.05f, 0.05f),
+                    Point2D(width - 0.05f, 0.05f),
+                    Point2D(width - 0.05f, wingY - 0.05f),
+                    Point2D(notchX + 0.05f, wingY - 0.05f),
+                    Point2D(notchX + 0.05f, notchY - 0.05f),
+                    Point2D(0.05f, notchY - 0.05f)
+                ),
+                labelPos = Point2D(12.10f, 3.40f)
+            ),
+            RoomZone(
+                name = "",
+                polygon = listOf(
+                    Point2D(notchX + 0.05f, wingY + 0.05f),
+                    Point2D(corridorX - 0.05f, wingY + 0.05f),
+                    Point2D(corridorX - 0.05f, y4 - 0.05f),
+                    Point2D(roomsX - 0.05f, y4 - 0.05f),
+                    Point2D(roomsX - 0.05f, y0 + 0.05f),
+                    Point2D(gardX - 0.05f, y0 + 0.05f),
+                    Point2D(gardX - 0.05f, height - 0.05f),
+                    Point2D(0.05f, height - 0.05f),
+                    Point2D(0.05f, notchY + 0.05f),
+                    Point2D(notchX + 0.05f, notchY + 0.05f)
+                ),
+                labelPos = Point2D(4.00f, 18.00f)
+            ),
+            RoomZone(
+                name = "",
+                polygon = listOf(
+                    Point2D(corridorX + 0.05f, wingY + 0.05f),
+                    Point2D(width - 0.05f, wingY + 0.05f),
+                    Point2D(width - 0.05f, height - 0.05f),
+                    Point2D(corridorX + 0.05f, height - 0.05f)
+                ),
+                labelPos = Point2D(15.70f, 28.00f)
+            ),
+            RoomZone(
+                name = "",
+                polygon = listOf(
+                    Point2D(roomsX + 0.05f, y4 + 0.05f),
+                    Point2D(corridorX - 0.05f, y4 + 0.05f),
+                    Point2D(corridorX - 0.05f, y3 - 0.05f),
+                    Point2D(roomsX + 0.05f, y3 - 0.05f)
+                ),
+                labelPos = Point2D(10.60f, 24.50f)
+            ),
+            RoomZone(
+                name = "",
+                polygon = listOf(
+                    Point2D(roomsX + 0.05f, y3 + 0.05f),
+                    Point2D(corridorX - 0.05f, y3 + 0.05f),
+                    Point2D(corridorX - 0.05f, y2 - 0.05f),
+                    Point2D(roomsX + 0.05f, y2 - 0.05f)
+                ),
+                labelPos = Point2D(10.60f, 29.10f)
+            ),
+            RoomZone(
+                name = "",
+                polygon = listOf(
+                    Point2D(roomsX + 0.05f, y2 + 0.05f),
+                    Point2D(corridorX - 0.05f, y2 + 0.05f),
+                    Point2D(corridorX - 0.05f, y1 - 0.05f),
+                    Point2D(roomsX + 0.05f, y1 - 0.05f)
+                ),
+                labelPos = Point2D(10.60f, 34.40f)
+            ),
+            RoomZone(
+                name = "",
+                polygon = listOf(
+                    Point2D(roomsX + 0.05f, y1 + 0.05f),
+                    Point2D(corridorX - 0.05f, y1 + 0.05f),
+                    Point2D(corridorX - 0.05f, y0 - 0.05f),
+                    Point2D(roomsX + 0.05f, y0 - 0.05f)
+                ),
+                labelPos = Point2D(10.60f, 40.40f)
+            ),
+            RoomZone(
+                name = "",
+                polygon = listOf(
+                    Point2D(gardX + 0.05f, y0 + 0.05f),
+                    Point2D(corridorX - 0.05f, y0 + 0.05f),
+                    Point2D(corridorX - 0.05f, height - 0.05f),
+                    Point2D(gardX + 0.05f, height - 0.05f)
+                ),
+                labelPos = Point2D(12.20f, 46.00f)
+            )
+        )
+
+        val walls = listOf(
+            WallSegment(Point2D(0f, 0f), Point2D(width, 0f)),
+            WallSegment(Point2D(width, 0f), Point2D(width, 1.174f)),
+            WallSegment(Point2D(width, 2.396f), Point2D(width, 46.517f)),
+            WallSegment(Point2D(width, 48.358f), Point2D(width, height)),
+            WallSegment(Point2D(width, height), Point2D(10.386f, height)),
+            WallSegment(Point2D(9.569f, height), Point2D(0f, height)),
+            WallSegment(Point2D(0f, height), Point2D(0f, 0f)),
+            WallSegment(Point2D(0f, notchY), Point2D(4.135f, notchY)),
+            WallSegment(Point2D(4.905f, notchY), Point2D(notchX, notchY)),
+            WallSegment(Point2D(notchX, wingY), Point2D(notchX, notchY)),
+            WallSegment(Point2D(notchX, wingY), Point2D(width, wingY)),
+            WallSegment(Point2D(corridorX, wingY), Point2D(corridorX, 9.050f)),
+            WallSegment(Point2D(corridorX, 10.244f), Point2D(corridorX, height)),
+            WallSegment(Point2D(roomsX, y4), Point2D(roomsX, 25.569f)),
+            WallSegment(Point2D(roomsX, 26.316f), Point2D(roomsX, y3)),
+            WallSegment(Point2D(roomsX, y3), Point2D(roomsX, 30.097f)),
+            WallSegment(Point2D(roomsX, 30.844f), Point2D(roomsX, y2)),
+            WallSegment(Point2D(roomsX, y2), Point2D(roomsX, 36.317f)),
+            WallSegment(Point2D(roomsX, 37.063f), Point2D(roomsX, y1)),
+            WallSegment(Point2D(roomsX, y1), Point2D(roomsX, y0)),
+            WallSegment(Point2D(roomsX, y4), Point2D(corridorX, y4)),
+            WallSegment(Point2D(roomsX, y3), Point2D(corridorX, y3)),
+            WallSegment(Point2D(roomsX, y2), Point2D(corridorX, y2)),
+            WallSegment(Point2D(roomsX, y1), Point2D(corridorX, y1)),
+            WallSegment(Point2D(roomsX, y0), Point2D(8.559f, y0)),
+            WallSegment(Point2D(9.328f, y0), Point2D(corridorX, y0)),
+            // Левый отсек у низа плана, дверь 0.95 м по чертежу.
+            WallSegment(Point2D(gardX, y0), Point2D(gardX, 46.617f)),
+            WallSegment(Point2D(gardX, 47.562f), Point2D(gardX, height))
+        )
+
+        val doors = listOf(
+            DoorOpening(Point2D(width, 46.517f), Point2D(width, 48.358f)),
+            DoorOpening(Point2D(width, 1.174f), Point2D(width, 2.396f)),
+            DoorOpening(Point2D(9.569f, height), Point2D(10.386f, height)),
+            DoorOpening(Point2D(4.135f, notchY), Point2D(4.905f, notchY)),
+            DoorOpening(Point2D(corridorX, 9.050f), Point2D(corridorX, 10.244f)),
+            DoorOpening(Point2D(roomsX, 25.569f), Point2D(roomsX, 26.316f)),
+            DoorOpening(Point2D(roomsX, 30.097f), Point2D(roomsX, 30.844f)),
+            DoorOpening(Point2D(roomsX, 36.317f), Point2D(roomsX, 37.063f)),
+            DoorOpening(Point2D(8.559f, y0), Point2D(9.328f, y0)),
+            DoorOpening(Point2D(gardX, 46.617f), Point2D(gardX, 47.562f))
+        )
+
+        val dimensions = emptyList<DimensionLabel>()
+
+        return FloorPlan(
+            id = "office_v1",
+            name = "Офис",
+            widthMeters = width,
+            heightMeters = height,
+            rooms = rooms,
+            walls = walls,
+            doors = doors,
+            dimensions = dimensions,
+            // Нижняя входная дверь. 60 см от полотна, спиной к двери, взгляд в здание.
+            // Вторая точка: телефон прижат к стене напротив входа (внутренняя грань).
+            suggestedStartPoint = Point2D(9.978f, 47.957f),
+            suggestedStartHeadingDeg = 0f,
+            alignmentPoint = Point2D(9.978f, 43.433f)
+        )
+    }
 }

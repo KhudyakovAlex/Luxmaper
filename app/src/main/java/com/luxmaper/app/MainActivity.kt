@@ -69,7 +69,7 @@ import kotlin.math.sin
 
 class MainActivity : ComponentActivity() {
 
-    private val floorPlan = SampleFloorPlans.userSketchPlan()
+    private val floorPlan = SampleFloorPlans.officePlan()
 
     // ARCore
     private var arSession: Session? = null
@@ -331,7 +331,11 @@ class MainActivity : ComponentActivity() {
                 startArPose = arPose
                 arTrajectory.clear()
                 arTrajectory.add(arPose)
-                infoBanner = "Пройдите к концу коридора и нажмите «Конец кор.»"
+                infoBanner = if (floorPlan.id == "office_v1") {
+                    "Прижмите телефон к стене напротив входа и нажмите «Конец кор.»"
+                } else {
+                    "Пройдите к концу коридора и нажмите «Конец кор.»"
+                }
                 arScaleFactor = 1f
                 val transform = CoordinateTransform.fromOnePointAndHeading(
                     arPose = arPose,

@@ -246,7 +246,7 @@ fun FloorPlanCanvas(
                     color = Color(0xFF0EA5E9),
                     start = toScreen(door.start),
                     end = toScreen(door.end),
-                    strokeWidth = (scale * 0.08f).coerceIn(3f, 8f),
+                    strokeWidth = (scale * 0.14f).coerceIn(5f, 12f),
                     pathEffect = doorDash
                 )
             }
@@ -462,10 +462,11 @@ private fun DrawScope.drawMetricGrid(
     originX: Float,
     originY: Float
 ) {
-    val maxX = floorPlan.widthMeters.toInt() + 1
-    val maxY = floorPlan.heightMeters.toInt() + 1
+    val step = 2
+    val maxX = floorPlan.widthMeters.toInt() + step
+    val maxY = floorPlan.heightMeters.toInt() + step
 
-    for (x in 0..maxX) {
+    for (x in 0..maxX step step) {
         val sx = originX + x * scale
         drawLine(
             color = Color(0xFFE2E8F0),
@@ -474,7 +475,7 @@ private fun DrawScope.drawMetricGrid(
             strokeWidth = 1.5f
         )
     }
-    for (y in 0..maxY) {
+    for (y in 0..maxY step step) {
         val sy = originY + y * scale
         drawLine(
             color = Color(0xFFE2E8F0),
